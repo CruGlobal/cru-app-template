@@ -23,3 +23,19 @@ type Task struct {
 	CreatedAt   time.Time
 	CompletedAt *time.Time
 }
+
+// JobStatus is a background job's state (internal/queue). The values match
+// the CHECK on jobs.status.
+type JobStatus string
+
+// The job states.
+const (
+	// JobQueued waits for its run time.
+	JobQueued JobStatus = "queued"
+	// JobRunning is held by a worker until its lease runs out.
+	JobRunning JobStatus = "running"
+	// JobDone finished.
+	JobDone JobStatus = "done"
+	// JobFailed used up every attempt.
+	JobFailed JobStatus = "failed"
+)

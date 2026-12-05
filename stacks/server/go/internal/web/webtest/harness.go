@@ -1,5 +1,5 @@
-// Package webtest runs the real App for tests: a fresh database, a real
-// HTTP server and a browser-like client (cookie jar, no automatic
+// Package webtest runs the real App for tests: a fresh database, the fakes
+// for outside systems, a real HTTP server and a browser-like client (cookie jar, no automatic
 // redirects). Requests are signed in through a fake Gate (see Harness.User).
 // It also holds the link crawler.
 package webtest
@@ -14,8 +14,11 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"__CRU_GO_MODULE__/internal/config"
+	"__CRU_GO_MODULE__/internal/notify/notifyfake"
+	"__CRU_GO_MODULE__/internal/queue"
 	"__CRU_GO_MODULE__/internal/tasks"
 	"__CRU_GO_MODULE__/internal/testkit"
 	"__CRU_GO_MODULE__/internal/web"
@@ -33,6 +36,12 @@ type Harness struct {
 	// URL is the test server's base URL, without a trailing slash.
 	URL    string
 	client *http.Client
+
+	// Notifier is the fake outside system the app's jobs call.
+	Notifier *notifyfake.Fake
+	// Worker is a queue worker with the app's job handlers. Nothing runs it
+	// in the background: call RunJobs.
+	Worker *queue.Worker
 }
 
 // userHeader carries Harness.User to the fake Gate. Only the harness's own
@@ -77,10 +86,15 @@ func (r Result) Location() string {
 func New(t *testing.T, options ...func(*web.Deps)) *Harness {
 	t.Helper()
 	d := testkit.NewDB(t)
-	svc := tasks.New(d.Pool)
+	log := testkit.Logger()
+	notifier := &notifyfake.Fake{}
+	svc := tasks.New(d.Pool, notifier)
+	// The worker never waits between tries, so a test can step a retry.
+	worker := queue.NewWorker(d.Pool, log, queue.Options{Backoff: func(int) time.Duration { return 0 }})
+	svc.Register(worker)
 	deps := web.Deps{
 		Config: config.Config{Env: config.Test, SessionSecret: "test-secret-test-secret-test-secret-0000"},
-		Log:    testkit.Logger(),
+		Log:    log,
 		Tasks:  svc,
 		Gate:   gate{},
 	}
@@ -93,7 +107,7 @@ func New(t *testing.T, options ...func(*web.Deps)) *Harness {
 	}
 	srv := httptest.NewServer(app)
 	t.Cleanup(srv.Close)
-	h := &Harness{T: t, App: app, DB: d, Tasks: svc, User: DefaultUser, URL: srv.URL}
+	h := &Harness{T: t, App: app, DB: d, Tasks: svc, User: DefaultUser, URL: srv.URL, Notifier: notifier, Worker: worker}
 	h.client = newClient(t, srv.Client().Transport)
 	return h
 }
@@ -121,6 +135,17 @@ func (h *Harness) As(email string) *Harness {
 	other.User = email
 	other.client = newClient(h.T, h.client.Transport)
 	return &other
+}
+
+// RunJobs runs every queued job that is ready, as the worker process would,
+// and returns how many it ran.
+func (h *Harness) RunJobs() int {
+	h.T.Helper()
+	n, err := h.Worker.Drain(h.T.Context())
+	if err != nil {
+		h.T.Fatalf("webtest: run jobs: %v", err)
+	}
+	return n
 }
 
 // Get requests a path the way a browser navigation does.

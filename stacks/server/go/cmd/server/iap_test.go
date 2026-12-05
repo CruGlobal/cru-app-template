@@ -19,7 +19,7 @@ func iapApp(t *testing.T) http.Handler {
 	app, err := web.New(web.Deps{
 		Config: config.Config{Env: config.Test, SessionSecret: "test-secret-test-secret-test-secret-0000"},
 		Log:    testkit.Logger(),
-		Tasks:  tasks.New(nil),
+		Tasks:  tasks.New(nil, nil),
 		Gate:   iapGate{log: testkit.Logger()},
 	})
 	if err != nil {

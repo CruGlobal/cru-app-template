@@ -24,6 +24,8 @@ PG_URL            ?= postgres://app:app@localhost:$(DB_PORT)
 TEST_DATABASE_URL ?= $(PG_URL)/app?sslmode=disable
 DATABASE_URL      ?= $(PG_URL)/app?sslmode=disable
 PORT              ?= 8080
+# `make worker` answers /up here, so it can run next to `make run`.
+WORKER_PORT       ?= 8081
 # The tag `make image` gives the local image.
 IMAGE             ?= app:dev
 export TEST_DATABASE_URL DB_PORT
@@ -39,7 +41,7 @@ GENERATED = find . -path ./tools -prune -o -type f \
 # what each step runs, so a weaker gate shows up as a failing test.
 CHECK_STEPS := hooks generate-check lint nilaway test vuln
 
-.PHONY: all check $(CHECK_STEPS) generate build image run db-up db-down tidy
+.PHONY: all check $(CHECK_STEPS) generate build image run worker migrate db-up db-down tidy
 
 all: check
 
@@ -110,9 +112,19 @@ image:
 	DOCKER_ARGS='--load --tag $(IMAGE)' ./build.sh
 
 ## run: the local dev server on http://localhost:$(PORT), on the local
-## Postgres, which needs the tables of internal/db/migrations.
+## Postgres. Run `make migrate` first: the server never migrates.
 run:
 	DATABASE_URL='$(DATABASE_URL)' PORT=$(PORT) $(GO) run ./cmd/server
+
+## worker: the local job queue worker, on the same Postgres. It answers /up
+## on $(WORKER_PORT).
+worker:
+	DATABASE_URL='$(DATABASE_URL)' PORT=$(WORKER_PORT) $(GO) run ./cmd/server worker
+
+## migrate: apply the migrations to the local Postgres, the way the deploy's
+## migrations job does.
+migrate:
+	DATABASE_URL='$(DATABASE_URL)' $(GO) run ./cmd/server migrate
 
 ## db-up, db-down: the local Postgres (docker compose).
 db-up:
