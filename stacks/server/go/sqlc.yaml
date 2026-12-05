@@ -29,3 +29,13 @@ sql:
             go_type:
               import: __CRU_GO_MODULE__/internal/model
               type: Status
+          - column: jobs.status
+            go_type:
+              import: __CRU_GO_MODULE__/internal/model
+              type: JobStatus
+          # A job's payload is raw JSON; the handler decodes it into its own
+          # struct.
+          - column: jobs.payload
+            go_type:
+              import: encoding/json
+              type: RawMessage

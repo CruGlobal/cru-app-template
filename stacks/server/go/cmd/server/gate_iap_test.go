@@ -35,7 +35,7 @@ func TestGateBehindIAP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	app, err := web.New(web.Deps{Config: cfg, Log: testkit.Logger(), Tasks: tasks.New(nil), Gate: gate})
+	app, err := web.New(web.Deps{Config: cfg, Log: testkit.Logger(), Tasks: tasks.New(nil, nil), Gate: gate})
 	if err != nil {
 		t.Fatal(err)
 	}

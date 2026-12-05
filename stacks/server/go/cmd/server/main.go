@@ -1,5 +1,6 @@
-// Command server is the app's one binary. With no argument, or with
-// `serve`, it is the web server on $PORT.
+// Command server is the app's one binary. The role is the first argument:
+// with none, or with `serve`, it is the web server on $PORT; `server worker`
+// runs the job queue and `server migrate` applies the migrations (run.go).
 //
 // main only reads .env.development (on a developer machine) and hands the
 // process environment to run, so tests can call run.

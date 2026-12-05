@@ -11,9 +11,10 @@ import (
 
 // TestCompleteTwoAtOnce is the two-at-once test for the status change. Every
 // status change in the app gets one like it: many callers race for the same
-// row, exactly one wins, and every loser gets the clean "not open" error.
+// row, exactly one wins, every loser gets the clean "not open" error, and
+// the side effect (the queued notification) happens once.
 func TestCompleteTwoAtOnce(t *testing.T) {
-	svc := newService(t)
+	svc, notifier := newService(t)
 	ctx := t.Context()
 	const racers = 8
 	const rounds = 5
@@ -42,5 +43,12 @@ func TestCompleteTwoAtOnce(t *testing.T) {
 		if err != nil || got.Status != model.StatusDone || got.CompletedAt == nil {
 			t.Fatalf("round %d: the task after the race: %+v %v", round, got, err)
 		}
+	}
+	// Only the winners queued a job, so the worker has one per task.
+	if ran := svc.runJobs(t); ran != rounds {
+		t.Fatalf("the worker ran %d jobs for %d completed tasks", ran, rounds)
+	}
+	if calls := notifier.Calls(); len(calls) != rounds {
+		t.Fatalf("the notifier was called %d times for %d completed tasks", len(calls), rounds)
 	}
 }
