@@ -53,6 +53,11 @@ jobs:
           bash -n bin/self-check
           find stacks -name build.sh -print -exec bash -n {} \;
 
+      # ShellCheck comes with ubuntu-latest. Warnings fail the step; style
+      # notes do not.
+      - name: ShellCheck (bin/use-stack, bin/self-check)
+        run: shellcheck -S warning bin/use-stack bin/self-check
+
       - name: YAML parses
         run: |
           python - <<'PY'
@@ -121,5 +126,12 @@ jobs:
       # script left the repo in the shape an app expects. The rows and their
       # assertions live in bin/self-check, so you can run the same check on
       # your machine.
+      #
+      # For Go it runs `make check` with Postgres on cloudrun go, cloudrun go
+      # --port, ecs go and ecs go --port, and checks the cloudrun go and ecs
+      # go images (built with build.sh, run as each role). It starts its own
+      # Postgres containers on the runner's Docker, so the job needs no
+      # service. GitHub sets CI=true, which turns the image check's "skipped:
+      # no docker" into a failure.
       - name: Activate every (type, language) combo
         run: bin/self-check
