@@ -46,9 +46,10 @@ jobs:
       - name: Install check tooling
         run: pip install --quiet pyyaml
 
-      - name: Shell syntax (bin/use-stack + every build.sh)
+      - name: Shell syntax (bin/use-stack, bin/self-check, every build.sh)
         run: |
           bash -n bin/use-stack
+          bash -n bin/self-check
           find stacks -name build.sh -print -exec bash -n {} \;
 
       - name: YAML parses
@@ -127,97 +128,8 @@ jobs:
           go test -tags lambda.norpc -race ./...
 
       # The real check: activate every combo in a throwaway copy and assert the
-      # script left the repo in the shape an app expects.
+      # script left the repo in the shape an app expects. The rows and their
+      # assertions live in bin/self-check, so you can run the same check on
+      # your machine.
       - name: Activate every (type, language) combo
-        run: |
-          fail=0
-          for type in ecs cloudrun lambda; do
-            for lang in nodejs ruby python go; do
-              work="$RUNNER_TEMP/$type-$lang"
-              rm -rf "$work"; mkdir -p "$work"
-              git archive HEAD | tar -x -C "$work"
-
-              # Lambda is Go or Node only: the script must refuse Ruby and
-              # Python there and leave the repo untouched.
-              if [ "$type" = lambda ] && { [ "$lang" = ruby ] || [ "$lang" = python ]; }; then
-                if (cd "$work" && bin/use-stack "$type" "$lang") > "$work.log" 2>&1; then
-                  echo "::error::$type/$lang: bin/use-stack should have refused this combo"; fail=1
-                elif [ ! -d "$work/stacks" ] || [ -e "$work/Dockerfile" ]; then
-                  echo "::error::$type/$lang: the refusal changed the repo"; fail=1
-                else
-                  echo "✓ $type/$lang refused"
-                fi
-                continue
-              fi
-
-              if ! (cd "$work" && bin/use-stack "$type" "$lang") > "$work.log" 2>&1; then
-                echo "::error::$type/$lang — bin/use-stack failed"
-                cat "$work.log"
-                fail=1
-                continue
-              fi
-
-              for f in Dockerfile build.sh .tool-versions \
-                       .github/workflows/pipeline-v2.yml \
-                       .github/workflows/ci.yml \
-                       .github/dependabot.yml; do
-                if [ ! -e "$work/$f" ]; then
-                  echo "::error::$type/$lang — missing $f"; fail=1
-                fi
-              done
-
-              if [ -d "$work/stacks" ]; then
-                echo "::error::$type/$lang — stacks/ survived activation"; fail=1
-              fi
-              if [ -e "$work/bin/use-stack" ]; then
-                echo "::error::$type/$lang — bin/use-stack survived activation"; fail=1
-              fi
-              if ! grep -q "type: $type" "$work/.github/workflows/pipeline-v2.yml"; then
-                echo "::error::$type/$lang — pipeline-v2.yml does not say 'type: $type'"; fail=1
-              fi
-              if grep -l 'No stack is activated yet' "$work"/README.md "$work"/AGENTS.md "$work"/QUICK_START.md; then
-                echo "::error::$type/$lang: a doc block was not filled in"; fail=1
-              fi
-              if grep -q 'CRU-TEMPLATE-GUARD' "$work/.github/workflows/pipeline-v2.yml"; then
-                echo "::error::$type/$lang — the template guard survived activation"; fail=1
-              fi
-              if grep -rq '__CRU_' "$work"; then
-                echo "::error::$type/$lang — unsubstituted __CRU_* placeholder"
-                grep -rn '__CRU_' "$work" || true
-                fail=1
-              fi
-              if ! python -c "import yaml,sys; [yaml.safe_load(open(f)) for f in sys.argv[1:]]" \
-                   "$work/.github/workflows/pipeline-v2.yml" \
-                   "$work/.github/workflows/ci.yml" \
-                   "$work/.github/dependabot.yml"; then
-                echo "::error::$type/$lang — generated YAML does not parse"; fail=1
-              fi
-              # Activation rewrites server code (the IAP gate, the Go module
-              # path), so prove each activated server app, and the Go Lambda
-              # app, builds and passes its own tests.
-              if [ "$type" != lambda ] || [ "$lang" = go ]; then
-                case "$lang" in
-                  nodejs) check='npm ci && npm run build && npm test' ;;
-                  python) check='pip install --quiet -r requirements.txt pytest && python -m pytest -q' ;;
-                  ruby)   check='bundle install --quiet && bundle exec rake test' ;;
-                  go)     tags=""; [ "$type" = lambda ] && tags="-tags lambda.norpc"
-                          check="go mod tidy -diff && test -z \"\$(gofmt -l .)\" && go build $tags ./... && go test $tags ./..." ;;
-                esac
-                if ! (cd "$work" && sh -c "$check") > "$work.test.log" 2>&1; then
-                  echo "::error::$type/$lang: the activated app does not build or pass its tests"
-                  cat "$work.test.log"
-                  fail=1
-                fi
-              fi
-              if grep -rnE '^[[:space:]]*(//|#) /?CRU:(IAP|ECS)' "$work" --exclude-dir=node_modules; then
-                echo "::error::$type/$lang: a CRU:IAP / CRU:ECS marker survived activation"; fail=1
-              fi
-              # ECS has no IAP in front: no gate, no dependency, no dev bypass.
-              if [ "$type" = ecs ] && grep -rniE 'cru[-_]?iap' "$work" --exclude-dir=node_modules; then
-                echo "::error::$type/$lang: the IAP gate survived activation"; fail=1
-              fi
-
-              echo "✓ $type/$lang"
-            done
-          done
-          exit $fail
+        run: bin/self-check

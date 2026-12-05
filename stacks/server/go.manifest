@@ -1,0 +1,9 @@
+# The manifest of stacks/server/go, read by bin/use-stack (its "The stack's
+# manifest" section says the format). It is not copied into the app.
+
+# This stack offers the two modes: a new app (the default) or a port of an
+# existing app (bin/use-stack <ecs|cloudrun> go --port).
+modes new port
+
+# Files to leave out by type or by mode, one per line:
+#   leave-out <ecs|cloudrun|lambda|new|port> <path>

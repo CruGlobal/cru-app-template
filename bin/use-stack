@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Activate one stack for this Cru app.
 #
-#   bin/use-stack <ecs|cloudrun|lambda> <go|nodejs|ruby|python>
+#   bin/use-stack <ecs|cloudrun|lambda> <go|nodejs|ruby|python> [--port|--new]
 #
 # Two axes, because a Cru app is two independent choices:
 #
@@ -9,6 +9,12 @@
 #             only selects the BUILD recipe; deploy/promote/rollback resolve the
 #             type server-side from the app's CruApplicationInfo record.
 #   language  what it's written in.
+#
+# A stack can also offer two modes (its manifest says so, see below): a new app
+# (the default) or a port of an existing app. --port picks a port and --new a
+# new app. With neither, the script asks once when it runs in a terminal, and
+# picks a new app when it does not (CI, a script, an agent). The mode is written
+# to .cru-mode and to one line near the top of AGENTS.md.
 #
 # This copies the matching stack from stacks/ to the repo root, writes the
 # type into .github/workflows/pipeline-v2.yml, writes a matching
@@ -22,34 +28,62 @@ cd "$root"
 
 usage() {
   cat >&2 <<'EOF'
-Usage: bin/use-stack <type> <language>
+Usage: bin/use-stack <type> <language> [--port | --new]
 
   type      ecs | cloudrun | lambda
   language  go | nodejs | ruby | python   (lambda: go or nodejs)
             Go is recommended. Pick nodejs (TypeScript) for a browser front
             end, or for a library that only Node has.
+  --port    this repo is a port of an existing app (stacks with modes only:
+            today the go server stack, for ecs and cloudrun)
+  --new     this repo is a new app (the default). With neither option the
+            script asks once in a terminal, and picks a new app otherwise.
 
 Examples:
   bin/use-stack ecs go
+  bin/use-stack cloudrun go --port
   bin/use-stack lambda go
   bin/use-stack cloudrun nodejs
   bin/use-stack ecs python
 EOF
 }
 
-if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
-  usage
-  exit 0
-fi
+# The mode: "new" or "port" once known, empty while not given.
+mode=""
+positional=()
+for arg in "$@"; do
+  case "$arg" in
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    --port | --new)
+      want="${arg#--}"
+      if [ -n "$mode" ] && [ "$mode" != "$want" ]; then
+        echo "Error: --port and --new contradict each other. Pick one." >&2
+        exit 1
+      fi
+      mode="$want"
+      ;;
+    -*)
+      echo "Error: unknown option '$arg'." >&2
+      usage
+      exit 1
+      ;;
+    *)
+      positional+=("$arg")
+      ;;
+  esac
+done
 
-if [ "$#" -ne 2 ]; then
-  echo "Error: expected exactly 2 arguments, got $#." >&2
+if [ "${#positional[@]}" -ne 2 ]; then
+  echo "Error: expected exactly 2 arguments, got ${#positional[@]}." >&2
   usage
   exit 1
 fi
 
-type="$1"
-lang="$2"
+type="${positional[0]}"
+lang="${positional[1]}"
 
 # --- Validate the combo, and derive everything that depends on it -------------
 
@@ -145,6 +179,77 @@ if [ ! -d "$stack" ]; then
   exit 1
 fi
 
+# --- The stack's manifest ---------------------------------------------------
+
+# stacks/<family>/<language>.manifest sits beside the stack folder, so step 1
+# does not copy it, and step 6 removes it with the rest of stacks/. It is
+# optional. One entry per line; "#" starts a comment; blank lines are ignored:
+#
+#   modes new port            The stack offers the two modes, new app and port.
+#                             Without this line it offers none: --port is
+#                             refused, --new is ignored, nothing is asked and
+#                             no .cru-mode is written.
+#   leave-out <when> <path>   Leave <path> (a file or a folder, relative to the
+#                             stack, no spaces) out of the result when <when>
+#                             holds. <when> is a type (ecs, cloudrun, lambda)
+#                             or a mode (new, port; needs the modes line).
+#
+# leave-out is for whole files. Lines inside a file still use the CRU:IAP and
+# CRU:ECS markers (step 2b).
+manifest="stacks/$family/$lang.manifest"
+offers_modes=0
+leave_out=()
+if [ -f "$manifest" ]; then
+  lineno=0
+  bad_manifest() {
+    echo "Error: $manifest, line $lineno: $1" >&2
+    exit 1
+  }
+  while IFS= read -r line || [ -n "$line" ]; do
+    lineno=$((lineno + 1))
+    line="${line%%#*}"
+    kw="" when="" path="" extra=""
+    read -r kw when path extra <<<"$line" || true
+    case "$kw" in
+      "") ;;
+      modes)
+        if [ "$when" != "new" ] || [ "$path" != "port" ] || [ -n "$extra" ]; then
+          bad_manifest "write the modes line as: modes new port"
+        fi
+        offers_modes=1
+        ;;
+      leave-out)
+        if [ -z "$path" ] || [ -n "$extra" ]; then
+          bad_manifest "write it as: leave-out <when> <path>"
+        fi
+        case "$when" in
+          ecs | cloudrun | lambda | new | port) ;;
+          *) bad_manifest "unknown <when> '$when' (expected ecs, cloudrun, lambda, new or port)" ;;
+        esac
+        case "/$path/" in
+          //* | */../* | */./*) bad_manifest "'$path' must be a plain path inside the stack" ;;
+        esac
+        path="${path%/}"
+        if [ ! -e "$stack/$path" ]; then
+          bad_manifest "'$path' is not in $stack"
+        fi
+        leave_out+=("$when $path")
+        ;;
+      *) bad_manifest "unknown entry '$kw' (expected modes or leave-out)" ;;
+    esac
+  done < "$manifest"
+  for entry in ${leave_out[@]+"${leave_out[@]}"}; do
+    case "$entry" in
+      "new "* | "port "*)
+        if [ "$offers_modes" != 1 ]; then
+          echo "Error: $manifest leaves a file out by mode but has no 'modes new port' line." >&2
+          exit 1
+        fi
+        ;;
+    esac
+  done
+fi
+
 if [ -e Dockerfile ]; then
   echo "Error: there is already a Dockerfile at the repo root." >&2
   echo "       Refusing to overwrite your app. Remove it first if you meant to" >&2
@@ -152,18 +257,61 @@ if [ -e Dockerfile ]; then
   exit 1
 fi
 
+# --- The mode: a new app or a port -------------------------------------------
+
+# A fact about the repo, set once here: never an environment variable, never
+# read at run time. Only a stack whose manifest has the modes line offers it.
+if [ "$offers_modes" = 1 ]; then
+  if [ -z "$mode" ]; then
+    if [ -t 0 ]; then
+      while :; do
+        printf 'Is this a port of an existing app? [y/N] ' >&2
+        answer=""
+        IFS= read -r answer || true
+        case "$answer" in
+          y | Y | yes | Yes | YES) mode="port"; break ;;
+          "" | n | N | no | No | NO) mode="new"; break ;;
+          *) echo "Please answer y or n." >&2 ;;
+        esac
+      done
+    else
+      mode="new"
+    fi
+  fi
+else
+  if [ "$mode" = "port" ]; then
+    echo "Error: the $type/$lang stack has no port mode. Drop --port." >&2
+    exit 1
+  fi
+  mode=""
+fi
+
 echo "→ Activating the $type / $lang stack ($type_label, from $stack)…"
+case "$mode" in
+  new) echo "→ Mode: a new app (written to .cru-mode)" ;;
+  port) echo "→ Mode: a port of an existing app (written to .cru-mode)" ;;
+esac
 
 # --- 1. Copy the stack to the root -------------------------------------------
 
 # Copy everything in the stack — including dotfiles like .tool-versions.
 cp -R "$stack/." .
 
+# Then leave out what the manifest says does not apply to this type or mode.
+for entry in ${leave_out[@]+"${leave_out[@]}"}; do
+  when="${entry%% *}"
+  path="${entry#* }"
+  if [ "$when" = "$type" ] || [ "$when" = "$mode" ]; then
+    echo "→ Leaving out $path ($when)"
+    rm -rf -- "$path"
+  fi
+done
+
 # --- 2. Substitute placeholders ----------------------------------------------
 
-# Portable in-place sed (BSD sed's -i needs an argument; GNU's doesn't). Note
-# that rewrite-and-mv resets the file mode to the umask default, so anything
-# that must stay executable is chmod'd AFTER this runs, not before.
+# Portable in-place sed (BSD sed's -i needs an argument; GNU's doesn't). The
+# result is written back over the file, not moved into place, so the file keeps
+# its mode (a script stays executable).
 substitute() {
   local f
   for f in "$@"; do
@@ -174,11 +322,34 @@ substitute() {
         -e "s|__CRU_TF_MODULE__|$tf_module|g" \
         -e "s|__CRU_GO_MODULE__|$go_module|g" \
         "$f" > "$f.use-stack.tmp"
-    mv "$f.use-stack.tmp" "$f"
+    cat "$f.use-stack.tmp" > "$f"
+    rm -f "$f.use-stack.tmp"
   done
 }
 
-substitute .github/workflows/pipeline-v2.yml package.json Dockerfile build.sh go.mod
+# A Go stack names its module __CRU_GO_MODULE__ everywhere the path appears:
+# go.mod, every import, sqlc and linter settings, tools/go.mod. Fill it in in
+# every text file of the stack that holds it, not only go.mod. The Go files
+# among them are run through gofmt after step 2b, in case a longer or shorter
+# path moved a column that gofmt aligns. Import order needs no help as long as
+# the stack keeps its own imports in a group of their own (goimports does that
+# with the module as its local prefix): replacing a prefix that every import in
+# a group shares keeps the group's order.
+go_module_files=()
+go_module_gofiles=()
+if [ "$lang" = "go" ]; then
+  while IFS= read -r f; do
+    f="${f#"$stack"/}"
+    [ -f "$f" ] || continue # left out by the manifest
+    go_module_files+=("$f")
+    case "$f" in
+      *.go) go_module_gofiles+=("$f") ;;
+    esac
+  done < <(grep -rlI --exclude-dir=node_modules '__CRU_GO_MODULE__' "$stack" | LC_ALL=C sort)
+fi
+
+substitute .github/workflows/pipeline-v2.yml package.json Dockerfile build.sh go.mod \
+  ${go_module_files[@]+"${go_module_files[@]}"}
 chmod +x build.sh
 
 # --- 2b. The IAP sign-in gate ------------------------------------------------
@@ -196,6 +367,7 @@ strip_iap() {
   { grep -rlE --exclude-dir=node_modules '^[[:space:]]*(//|#) /?CRU:(IAP|ECS)' "$stack" || true; } |
   while IFS= read -r f; do
     f="${f#"$stack"/}"
+    [ -f "$f" ] || continue # left out by the manifest
     awk -v ecs="$ecs" '
       /^[ \t]*(\/\/|#) CRU:IAP$/   { skip = ecs; next }
       /^[ \t]*(\/\/|#) \/CRU:IAP$/ { if (skip) eat = blanks; skip = 0; next }
@@ -240,6 +412,17 @@ if [ "$family" = "server" ]; then
           mv "$f.use-stack.tmp" "$f"
         done ;;
     esac
+  fi
+fi
+
+# The Go files that had the module name filled in, through gofmt (see step 2).
+if [ "${#go_module_gofiles[@]}" -gt 0 ]; then
+  if command -v gofmt >/dev/null 2>&1; then
+    if ! gofmt -w "${go_module_gofiles[@]}"; then
+      echo "Warning: gofmt failed on the Go files. Run 'gofmt -w .' once your Go is set up." >&2
+    fi
+  else
+    echo "Note: gofmt is not installed. Run 'gofmt -w .' once Go is set up." >&2
   fi
 fi
 
@@ -289,6 +472,32 @@ updates:
     commit-message:
       prefix: "deps"
       include: "scope"
+EOF
+
+# A Go stack that pins its tools in their own module (tools/go.mod) gets
+# updates for that module too.
+if [ "$lang" = "go" ] && [ -f tools/go.mod ]; then
+  cat >> .github/dependabot.yml <<EOF
+
+  - package-ecosystem: "$eco"
+    directory: "/tools"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    groups:
+      $eco-tools:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+    commit-message:
+      prefix: "deps"
+      include: "scope"
+EOF
+fi
+
+cat >> .github/dependabot.yml <<EOF
 
   - package-ecosystem: "github-actions"
     directory: "/"
@@ -708,11 +917,33 @@ fill_block README.md IAP "$blocks/iap_readme"
 fill_block AGENTS.md IAP "$blocks/iap_agents"
 fill_block QUICK_START.md IAP "$blocks/iap_quickstart"
 
+# --- 5b. Record the mode -----------------------------------------------------
+
+# Two places: .cru-mode (one word, "new" or "port", for tools) and one line
+# right under the title of AGENTS.md (for agents). They must agree.
+if [ -n "$mode" ]; then
+  echo "→ Recording the mode in .cru-mode and AGENTS.md…"
+  printf '%s\n' "$mode" > .cru-mode
+  case "$mode" in
+    new) mode_line='**This repo is a new app** (`.cru-mode` says `new`). Unfinished work merges dark behind a feature flag.' ;;
+    port) mode_line='**This repo is a port of an existing app** (`.cru-mode` says `port`). It uses no feature flags: unfinished work stays on its branch until it is done.' ;;
+  esac
+  awk -v line="$mode_line" '
+    !done && /^# / { print; print ""; print line; done = 1; next }
+    { print }
+  ' AGENTS.md > AGENTS.md.use-stack.tmp
+  mv AGENTS.md.use-stack.tmp AGENTS.md
+  if ! grep -qxF "$mode_line" AGENTS.md; then
+    echo "Error: AGENTS.md has no '# ' title line to put the mode under." >&2
+    exit 1
+  fi
+fi
+
 # --- 6. Remove the scaffolding ----------------------------------------------
 
 echo "→ Removing stacks/ and this script (one app now lives at the root)…"
 rm -rf stacks
-rm -f bin/use-stack
+rm -f bin/use-stack bin/self-check
 rmdir bin 2>/dev/null || true
 
 cat <<EOF
