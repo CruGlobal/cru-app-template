@@ -16,8 +16,8 @@ if a.flagOn(flags.ExampleTaskSummary) {
 - `cmd/server/flags.go` builds the client for each role and waits up to 3
   seconds for the first fetch, so the first requests after a deploy see real
   flags.
-- The web role refreshes on demand: Cloud Run gives a web service CPU only
-  during requests, so it refreshes before a request, at most once every 30
-  seconds. The worker keeps its CPU and polls in the background.
+- The web role refreshes on demand, on Cloud Run and on ECS: Cloud Run gives
+  a web service CPU only during requests, so it refreshes before a request,
+  at most once every 30 seconds. The worker keeps its CPU and polls in the background.
 - To test both sides of a flag, give the app an `internal/flags/flagsfake`, as
   `internal/web/flags_test.go` does.

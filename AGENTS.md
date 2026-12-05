@@ -161,9 +161,10 @@ launching is a flag flip in production.
 **A port is the exception.** If line 3 of this file says this repo is a port
 of an existing app (the file `.cru-mode` holds `port`), it uses no feature
 flags at all: unfinished work stays on its branch until it is done, there is
-no flag client, and the rules below do not apply until the port is finished. The stack's own
-part, at the end of this section, says what to do instead. A new app
-(`.cru-mode` holds `new`, or there is no `.cru-mode`) follows everything below.
+no flag client, and the rules below do not apply until the port is finished.
+The stack's own part, at the end of this section, says what to do instead. A
+new app (`.cru-mode` holds `new`, or there is no `.cru-mode`) follows
+everything below.
 
 - **`CRU_FLAGS_URL` is injected by the app's Terraform module** in
   release-candidate and production. It is absent locally, in CI and in `lab` — a
