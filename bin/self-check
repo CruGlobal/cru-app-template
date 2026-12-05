@@ -136,6 +136,13 @@ err() {
   fail=1
 }
 
+# What every grep over a whole result skips: binary files (a Go binary holds
+# its module's paths, so one built before activation holds the placeholder),
+# the binaries `go build` writes at a Go app's root (server, handler; the
+# template's own CI builds the Lambda stack in place, which leaves a handler
+# that the copy takes along), node_modules and .git.
+result_grep=(-I --exclude-dir=node_modules --exclude-dir=.git --exclude=server --exclude=handler)
+
 # --- What every row starts from ------------------------------------------------
 
 snapshot="$base/source.tar"
@@ -150,7 +157,7 @@ snapshot="$base/source.tar"
 
 fresh_copy() {
   rm -rf "$1" "$1.log" "$1.test.log" "$1.probe.log" "$1.server" "$1.venv" "$1.bundle" \
-    "$1.image.log" "$1.image-server" "$1.build.log"
+    "$1.image.log" "$1.image-server" "$1.build.log" "$1.format.log"
   mkdir -p "$1"
   tar -xf "$snapshot" -C "$1"
 }
@@ -317,7 +324,7 @@ check_go_hygiene() {
 
   # No placeholder of any kind: a name in capitals between double
   # underscores is one that bin/use-stack did not fill in.
-  found="$(cd "$work" && grep -rnIE '__[A-Z][A-Z0-9]*(_[A-Z0-9]+)+__' . || true)"
+  found="$(cd "$work" && grep -rnE "${result_grep[@]}" '__[A-Z][A-Z0-9]*(_[A-Z0-9]+)+__' . || true)"
   if [ -n "$found" ]; then
     err "$label: a placeholder survived activation:"
     echo "$found"
@@ -325,7 +332,7 @@ check_go_hygiene() {
   # No line marker of any kind (// CRU:X, # CRU:X, <!-- CRU:X -->) is left,
   # except the doc block markers of the three root docs, which stay so a
   # later run can find the blocks.
-  found="$(cd "$work" && grep -rnIE '^[[:space:]]*(//|#|--|<!--)[[:space:]]*/?CRU:[A-Z]+' . |
+  found="$(cd "$work" && grep -rnE "${result_grep[@]}" '^[[:space:]]*(//|#|--|<!--)[[:space:]]*/?CRU:[A-Z]+' . |
     grep -vE '^(\./)?(README|AGENTS|QUICK_START)\.md:[0-9]+:<!-- /?CRU:[A-Z]+ -->$' || true)"
   if [ -n "$found" ]; then
     err "$label: a CRU: line marker survived activation:"
@@ -402,31 +409,50 @@ lint_bin() {
   rm -rf "$dir"
   mkdir -p "$dir"
   tar -xf "$snapshot" -C "$dir" stacks/server/go/tools stacks/server/go/.tool-versions || return 1
+  # Downloads and build output go to the log, never into the path.
   lint_bin_path="$(cd "$dir/stacks/server/go/tools" &&
-    env -u GOROOT GOTOOLCHAIN="go$(golang_version ..)" go tool -n golangci-lint)" || return 1
+    env -u GOROOT GOTOOLCHAIN="go$(golang_version ..)" go tool -n golangci-lint 2>> "$dir.log")" || return 1
   echo "$lint_bin_path"
 }
 
 # check_format <work> <type> <label>: after the module name fill-in, gofmt
 # and the stack's import formatter (golangci-lint fmt: goimports with the
 # module as its local prefix, and gofumpt on Lambda) change nothing.
+#
+# Only each tool's own result counts: its stdout (the files or the diff) and
+# its exit status. The formatter is built first, so on a cold cache its
+# downloads and build output (stderr) go to <work>.format.log and are never
+# read as a change.
 check_format() {
-  local work="$1" type="$2" label="$3" goroot out bin want
-  goroot="$(go_pinned "$work" env GOROOT)" || { err "$label: could not find the pinned Go"; return; }
-  out="$("$goroot/bin/gofmt" -l "$work" 2>&1)" || true
-  if [ -n "$out" ]; then
-    err "$label: gofmt -l lists files after the module name fill-in:"
-    echo "$out"
+  local work="$1" type="$2" label="$3" log="$1.format.log" goroot out bin want rc
+  : > "$log"
+  goroot="$(go_pinned "$work" env GOROOT 2>> "$log")" || {
+    err "$label: could not find the pinned Go"
+    tail -n 20 "$log"
+    return
+  }
+  rc=0
+  out="$("$goroot/bin/gofmt" -l "$work" 2>> "$log")" || rc=$?
+  if [ -n "$out" ] || [ "$rc" != 0 ]; then
+    err "$label: gofmt -l lists files after the module name fill-in (exit $rc):"
+    if [ -n "$out" ]; then echo "$out"; else tail -n 20 "$log"; fi
   fi
   if ! grep -qE '^[[:space:]]+- (goimports|gofumpt)' "$work/.golangci.yml" 2>/dev/null; then
     return
   fi
   if [ -f "$work/tools/go.mod" ]; then
-    out="$(cd "$work" && env -u GOROOT GOTOOLCHAIN="go$(golang_version .)" \
-      go tool -modfile=tools/go.mod golangci-lint fmt --diff 2>&1)" || out="${out:-golangci-lint fmt failed}"
-  else
-    if ! bin="$(lint_bin)"; then
+    # The result's own pinned golangci-lint (go tool -n builds it and prints
+    # where it is).
+    if ! bin="$(cd "$work" && env -u GOROOT GOTOOLCHAIN="go$(golang_version .)" \
+         go tool -modfile=tools/go.mod -n golangci-lint 2>> "$log")" || [ -z "$bin" ]; then
       err "$label: could not build golangci-lint to check the import formatter"
+      tail -n 20 "$log"
+      return
+    fi
+  else
+    if ! bin="$(lint_bin)" || [ -z "$bin" ]; then
+      err "$label: could not build golangci-lint to check the import formatter"
+      tail -n 20 "$base/lint-tools.log" 2>/dev/null || true
       return
     fi
     want="$(awk '$1 == "golangci-lint" { print $2 }' "$work/.tool-versions")"
@@ -434,11 +460,12 @@ check_format() {
       err "$label: the golangci-lint built from tools/go.mod is not $want, the version .tool-versions pins"
       return
     fi
-    out="$(cd "$work" && "$bin" fmt --diff 2>&1)" || out="${out:-golangci-lint fmt failed}"
   fi
-  if [ -n "$out" ]; then
-    err "$label: the import formatter (golangci-lint fmt) would change files after the module name fill-in:"
-    echo "$out"
+  rc=0
+  out="$(cd "$work" && "$bin" fmt --diff 2>> "$log")" || rc=$?
+  if [ -n "$out" ] || [ "$rc" != 0 ]; then
+    err "$label: the import formatter (golangci-lint fmt) would change files after the module name fill-in (exit $rc):"
+    if [ -n "$out" ]; then echo "$out"; else tail -n 20 "$log"; fi
   fi
 }
 
@@ -761,9 +788,9 @@ check_result() {
   if grep -q 'CRU-TEMPLATE-GUARD' "$work/.github/workflows/pipeline-v2.yml"; then
     err "$label: the template guard survived activation"
   fi
-  if grep -rq '__CRU_' "$work"; then
+  if grep -rq "${result_grep[@]}" '__CRU_' "$work"; then
     err "$label: unsubstituted __CRU_* placeholder"
-    grep -rn '__CRU_' "$work" || true
+    grep -rn "${result_grep[@]}" '__CRU_' "$work" || true
   fi
   find_yaml_python
   if ! "$yaml_python" -c "import yaml,sys; [yaml.safe_load(open(f)) for f in sys.argv[1:]]" \
@@ -985,14 +1012,14 @@ check_result() {
   if [ "$lang" = "go" ] && [ "$type" = "cloudrun" ] && [ "$tests_ok" = 1 ]; then
     probe_signin "$work" "$label"
   fi
-  if grep -rnE '^[[:space:]]*(//|#) /?CRU:(IAP|ECS)' "$work" --exclude-dir=node_modules; then
+  if grep -rnE "${result_grep[@]}" '^[[:space:]]*(//|#) /?CRU:(IAP|ECS)' "$work"; then
     err "$label: a CRU:IAP / CRU:ECS marker survived activation"
   fi
-  if grep -rnE '^[[:space:]]*(//|#) /?CRU:(NEW|PORT)$' "$work" --exclude-dir=node_modules; then
+  if grep -rnE "${result_grep[@]}" '^[[:space:]]*(//|#) /?CRU:(NEW|PORT)$' "$work"; then
     err "$label: a CRU:NEW / CRU:PORT marker survived activation"
   fi
   # ECS has no IAP in front: no gate, no dependency, no dev bypass.
-  if [ "$type" = "ecs" ] && grep -rniE 'cru[-_]?iap' "$work" --exclude-dir=node_modules; then
+  if [ "$type" = "ecs" ] && grep -rniE "${result_grep[@]}" 'cru[-_]?iap' "$work"; then
     err "$label: the IAP gate survived activation"
   fi
 }
