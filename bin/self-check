@@ -22,7 +22,7 @@
 # falls back to). They are left there for you to look at.
 #
 # Needs what the stacks need: git, Node and npm, Python 3 (with venv), Ruby and
-# Bundler, Go, make, and Docker. The Go rows run the Go version in the stack's
+# Bundler, Go, make, Docker, and curl. The Go rows run the Go version in the stack's
 # .tool-versions (GOTOOLCHAIN), so any Go new enough to switch toolchains will
 # do. The Go server rows run the activated app's own gate, `make check`, whose
 # tests need Postgres: the script starts one throwaway Postgres container for
@@ -131,7 +131,7 @@ snapshot="$base/source.tar"
 )
 
 fresh_copy() {
-  rm -rf "$1" "$1.log" "$1.test.log" "$1.venv" "$1.bundle"
+  rm -rf "$1" "$1.log" "$1.test.log" "$1.probe.log" "$1.server" "$1.venv" "$1.bundle"
   mkdir -p "$1"
   tar -xf "$snapshot" -C "$1"
 }
@@ -203,6 +203,54 @@ ensure_postgres() {
 }
 
 # --- The checks on one activated copy -------------------------------------------
+
+# The Go server stack's sign-in files: the IAP gate Cloud Run keeps, and the
+# open gate ECS keeps instead (stacks/server/go.manifest leaves the other
+# out).
+go_iap_files="cmd/server/gate_iap.go internal/signin internal/config/config_iap.go internal/web/webtest/gate_iap.go"
+go_open_files="cmd/server/gate_open.go internal/web/webtest/gate_open.go"
+
+# probe_signin <work> <label>: build the activated Cloud Run app and run it as
+# a deploy behind IAP does, on the Go rows' Postgres. /up answers a request
+# with no credential, and / refuses it with a 401.
+probe_signin() {
+  local work="$1" label="$2" bin="$1.server" log="$1.probe.log" pid="" port="" i up root
+  if ! (cd "$work" && env -u GOROOT GOTOOLCHAIN="go$(golang_version "$work")" go build -o "$bin" ./cmd/server) > "$log" 2>&1; then
+    err "$label: could not build the server to probe its sign-in"
+    cat "$log"
+    return
+  fi
+  # A clean environment, so nothing from this shell (a dev bypass, a cloud
+  # marker) leaks in, and a folder with no .env.development. PORT 0 asks the
+  # kernel for a free port; the "listening" log line names it.
+  (cd / && exec env -i APP_ENV=production \
+    SESSION_SECRET=self-check-secret-self-check-secret-0000 \
+    DATABASE_URL="$pg_url" \
+    IAP_AUDIENCE=/projects/000000000000/locations/self-check/services/self-check \
+    PORT=0 "$bin") >> "$log" 2>&1 &
+  pid=$!
+  for i in $(seq 1 100); do
+    port="$(sed -n 's/.*"msg":"listening","addr":"[^"]*:\([0-9][0-9]*\)".*/\1/p' "$log" | head -n 1)"
+    [ -n "$port" ] && break
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.1
+  done
+  if [ -z "$port" ]; then
+    err "$label: the server did not start to have its sign-in probed"
+    cat "$log"
+  else
+    up="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/up" || true)"
+    root="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/" || true)"
+    if [ "$up" != 200 ]; then
+      err "$label: GET /up with no credential answered $up, want 200"
+    fi
+    if [ "$root" != 401 ]; then
+      err "$label: GET / with no credential answered $root, want 401"
+    fi
+  fi
+  kill "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+}
 
 # check_result <work> <type> <language> <mode> [<label>]: every assertion on a
 # copy that bin/use-stack activated. <mode> is new or port for a stack with
@@ -301,9 +349,45 @@ check_result() {
     fi
   fi
 
+  # The Go server stack's sign-in is a file pair: Cloud Run keeps the IAP
+  # gate and the IAP library, ECS keeps the open gate, says out loud that the
+  # app has no sign-in, and holds no trace of the IAP library (the cru-iap
+  # grep at the end).
+  if [ "$lang" = "go" ] && [ "$type" != "lambda" ]; then
+    local keep drop
+    if [ "$type" = "cloudrun" ]; then
+      keep="$go_iap_files" drop="$go_open_files"
+      if ! grep -q '^[[:space:]]*github.com/CruGlobal/cru-iap ' "$work/go.mod"; then
+        err "$label: go.mod does not require cru-iap"
+      fi
+      if grep -q 'has no sign-in' "$work/AGENTS.md" "$work.log"; then
+        err "$label: a Cloud Run app was told it has no sign-in"
+      fi
+    else
+      keep="$go_open_files" drop="$go_iap_files"
+      if ! grep -q 'this app has no sign-in' "$work.log"; then
+        err "$label: bin/use-stack did not warn that the ECS app has no sign-in"
+      fi
+      if ! grep -q 'This app has no sign-in' "$work/AGENTS.md"; then
+        err "$label: AGENTS.md does not say the ECS app has no sign-in"
+      fi
+    fi
+    for f in $keep; do
+      if [ ! -e "$work/$f" ]; then
+        err "$label: $f should be in the result"
+      fi
+    done
+    for f in $drop; do
+      if [ -e "$work/$f" ]; then
+        err "$label: $f should have been left out"
+      fi
+    done
+  fi
+
   # Activation rewrites server code (the IAP gate, the Go module path), so
   # prove each activated server app, and the Go Lambda app, builds and passes
   # its own tests.
+  local tests_ok=0
   if [ "$type" != "lambda" ] || [ "$lang" = "go" ]; then
     if [ "$lang" = "go" ] && [ "$type" != "lambda" ] && ! ensure_postgres; then
       err "$label: could not start Postgres for make check (is Docker running?)"
@@ -363,7 +447,12 @@ check_result() {
     ) > "$work.test.log" 2>&1; then
       err "$label: the activated app does not build or pass its tests"
       cat "$work.test.log"
+    else
+      tests_ok=1
     fi
+  fi
+  if [ "$lang" = "go" ] && [ "$type" = "cloudrun" ] && [ "$tests_ok" = 1 ]; then
+    probe_signin "$work" "$label"
   fi
   if grep -rnE '^[[:space:]]*(//|#) /?CRU:(IAP|ECS)' "$work" --exclude-dir=node_modules; then
     err "$label: a CRU:IAP / CRU:ECS marker survived activation"

@@ -1,6 +1,8 @@
 package web
 
 import (
+	"bytes"
+	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -38,11 +40,19 @@ func roundTrip(t *testing.T, c *SessionCodec, s *Session) *http.Request {
 	return req
 }
 
+// The values TestSessionRoundTrip stores are long markers, so the check
+// that the sealed cookie does not reveal them cannot pass or fail by chance:
+// a short value such as "42" turns up in random base64 now and then.
+const (
+	sessionMarker = "user-marker-7f3c9a1e5b2d4086"
+	flashMarker   = "flash-marker-c41e8b07d95a2f63"
+)
+
 func TestSessionRoundTrip(t *testing.T) {
 	c := codec(t, testSecret)
 	s := c.Load(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
-	s.Set("user_id", "42")
-	s.AddFlash(views.FlashNotice, "Saved.")
+	s.Set("user_id", sessionMarker)
+	s.AddFlash(views.FlashNotice, flashMarker)
 	req := roundTrip(t, c, s)
 	if req == nil {
 		t.Fatal("no cookie was set")
@@ -51,16 +61,23 @@ func TestSessionRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(cookie.Value, "42") || strings.Contains(cookie.Value, "Saved") {
-		t.Fatal("the cookie value is readable")
+	// Neither the cookie's text nor its decoded bytes hold a stored value.
+	raw, err := base64.RawURLEncoding.DecodeString(cookie.Value)
+	if err != nil {
+		t.Fatalf("the cookie is not base64url: %v", err)
+	}
+	for _, marker := range []string{sessionMarker, flashMarker} {
+		if strings.Contains(cookie.Value, marker) || bytes.Contains(raw, []byte(marker)) {
+			t.Fatalf("the cookie value reveals %q", marker)
+		}
 	}
 
 	got := c.Load(req)
-	if got.Get("user_id") != "42" {
+	if got.Get("user_id") != sessionMarker {
 		t.Fatalf("user_id: %q", got.Get("user_id"))
 	}
 	flashes := got.TakeFlashes()
-	if len(flashes) != 1 || flashes[0] != (views.Flash{Kind: views.FlashNotice, Message: "Saved."}) {
+	if len(flashes) != 1 || flashes[0] != (views.Flash{Kind: views.FlashNotice, Message: flashMarker}) {
 		t.Fatalf("flashes: %+v", flashes)
 	}
 	if again := got.TakeFlashes(); again != nil {

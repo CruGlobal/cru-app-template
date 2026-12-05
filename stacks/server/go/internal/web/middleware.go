@@ -3,6 +3,8 @@ package web
 import (
 	"net/http"
 	"time"
+
+	"__CRU_GO_MODULE__/internal/errreport"
 )
 
 // statusWriter remembers the status for the access log.
@@ -40,6 +42,7 @@ func (a *App) logAndRecover(next http.Handler) http.Handler {
 					panic(rec)
 				}
 				a.log.ErrorContext(r.Context(), "panic", "method", r.Method, "path", r.URL.Path, "panic", rec)
+				a.report.Panic(errreport.WithRequest(r.Context(), r), rec)
 				if sw.status == 0 {
 					a.writeError(sw, r, kindOf(r.URL.Path), Error(http.StatusInternalServerError, "Something went wrong"))
 				}

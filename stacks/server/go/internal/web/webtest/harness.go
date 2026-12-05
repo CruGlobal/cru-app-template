@@ -1,12 +1,14 @@
-// Package webtest runs the real App for tests: a fresh database, a real
-// HTTP server and a browser-like client (cookie jar, no automatic
-// redirects). Requests are signed in through a fake Gate (see Harness.User).
-// It also holds the link crawler.
+// Package webtest runs the real App for tests: a fresh database, the fakes
+// for outside systems, a real HTTP server and a browser-like client (cookie
+// jar, no automatic redirects). Requests are signed in as Harness.User
+// through the runtime's sign-in: on Cloud Run (gate_iap.go) the real IAP
+// check with tokens a fake Google signs, on ECS (gate_open.go) a fake Gate.
+// bin/use-stack keeps one of the two files, so every test that uses User or
+// As runs on both. It also holds the link crawler.
 package webtest
 
 import (
 	"context"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -14,8 +16,11 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"__CRU_GO_MODULE__/internal/config"
+	"__CRU_GO_MODULE__/internal/notify/notifyfake"
+	"__CRU_GO_MODULE__/internal/queue"
 	"__CRU_GO_MODULE__/internal/tasks"
 	"__CRU_GO_MODULE__/internal/testkit"
 	"__CRU_GO_MODULE__/internal/web"
@@ -33,24 +38,15 @@ type Harness struct {
 	// URL is the test server's base URL, without a trailing slash.
 	URL    string
 	client *http.Client
-}
+	// signIn is the runtime's half of the harness (gate_iap.go or
+	// gate_open.go). Its exported fields are the Harness's.
+	signIn
 
-// userHeader carries Harness.User to the fake Gate. Only the harness's own
-// client sends it, and only the fake Gate reads it.
-const userHeader = "X-Webtest-User"
-
-// errNotSignedIn is the fake Gate's refusal.
-var errNotSignedIn = errors.New("webtest: no user")
-
-// gate is the fake Gate: the request is from whoever the harness says.
-type gate struct{}
-
-func (gate) Who(r *http.Request) (web.Identity, error) {
-	email := r.Header.Get(userHeader)
-	if email == "" {
-		return web.Identity{}, errNotSignedIn
-	}
-	return web.Identity{Email: strings.ToLower(email)}, nil
+	// Notifier is the fake outside system the app's jobs call.
+	Notifier *notifyfake.Fake
+	// Worker is a queue worker with the app's job handlers. Nothing runs it
+	// in the background: call RunJobs.
+	Worker *queue.Worker
 }
 
 // DefaultUser is who a new Harness is signed in as.
@@ -77,12 +73,18 @@ func (r Result) Location() string {
 func New(t *testing.T, options ...func(*web.Deps)) *Harness {
 	t.Helper()
 	d := testkit.NewDB(t)
-	svc := tasks.New(d.Pool)
+	log := testkit.Logger()
+	notifier := &notifyfake.Fake{}
+	svc := tasks.New(d.Pool, notifier)
+	// The worker never waits between tries, so a test can step a retry.
+	worker := queue.NewWorker(d.Pool, log, queue.Options{Backoff: func(int) time.Duration { return 0 }})
+	svc.Register(worker)
+	si, gate := newSignIn(t, log)
 	deps := web.Deps{
 		Config: config.Config{Env: config.Test, SessionSecret: "test-secret-test-secret-test-secret-0000"},
-		Log:    testkit.Logger(),
+		Log:    log,
 		Tasks:  svc,
-		Gate:   gate{},
+		Gate:   gate,
 	}
 	for _, option := range options {
 		option(&deps)
@@ -93,7 +95,7 @@ func New(t *testing.T, options ...func(*web.Deps)) *Harness {
 	}
 	srv := httptest.NewServer(app)
 	t.Cleanup(srv.Close)
-	h := &Harness{T: t, App: app, DB: d, Tasks: svc, User: DefaultUser, URL: srv.URL}
+	h := &Harness{T: t, App: app, DB: d, Tasks: svc, User: DefaultUser, URL: srv.URL, Notifier: notifier, Worker: worker, signIn: si}
 	h.client = newClient(t, srv.Client().Transport)
 	return h
 }
@@ -123,6 +125,17 @@ func (h *Harness) As(email string) *Harness {
 	return &other
 }
 
+// RunJobs runs every queued job that is ready, as the worker process would,
+// and returns how many it ran.
+func (h *Harness) RunJobs() int {
+	h.T.Helper()
+	n, err := h.Worker.Drain(h.T.Context())
+	if err != nil {
+		h.T.Fatalf("webtest: run jobs: %v", err)
+	}
+	return n
+}
+
 // Get requests a path the way a browser navigation does.
 func (h *Harness) Get(path string) Result {
 	h.T.Helper()
@@ -137,7 +150,8 @@ func (h *Harness) PostForm(path string, form url.Values) Result {
 }
 
 // Do sends one request. A non-nil form is sent as a urlencoded body. The
-// request is signed in as h.User, unless h.User is "".
+// request is signed in as h.User, unless h.User is "". A header given here
+// replaces the harness's own, the sign-in header included.
 func (h *Harness) Do(method, path string, form url.Values, header http.Header) Result {
 	h.T.Helper()
 	var body io.Reader
@@ -152,7 +166,7 @@ func (h *Harness) Do(method, path string, form url.Values, header http.Header) R
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}
 	if h.User != "" {
-		req.Header.Set(userHeader, h.User)
+		h.sign(req, h.User)
 	}
 	for k, vs := range header {
 		req.Header.Del(k)

@@ -34,13 +34,20 @@ func TestCreateThenComplete(t *testing.T) {
 		t.Fatalf("the done task page is wrong:\n%s", page.Body)
 	}
 
-	// A second complete loses cleanly, with a message.
+	// A second complete loses cleanly: a message, no second notification.
 	res = h.PostForm(taskURL+"/complete", url.Values{})
 	if res.Status != http.StatusSeeOther {
 		t.Fatalf("second complete: status %d", res.Status)
 	}
 	if page = h.Get(taskURL); !strings.Contains(page.Body, "already done") {
 		t.Fatalf("the second complete did not say the task was already done:\n%s", page.Body)
+	}
+	// The one real completion queued one job; the worker sends it.
+	if ran := h.RunJobs(); ran != 1 {
+		t.Fatalf("the worker ran %d jobs, want 1", ran)
+	}
+	if calls := h.Notifier.Calls(); len(calls) != 1 || calls[0].Title != "Port the routes" {
+		t.Fatalf("notifier calls: %+v, want exactly one", calls)
 	}
 }
 

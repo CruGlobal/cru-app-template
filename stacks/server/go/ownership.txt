@@ -21,6 +21,8 @@ internal/opstest/*  gate
 cmd/*               core
 internal/config/*   core
 internal/testkit/*  core
+internal/errreport/* core
+internal/signin/*   core
 
 internal/db/*       data
 internal/model/*    data
@@ -29,3 +31,6 @@ internal/web/*      web
 api/*               web
 
 internal/tasks/*    tasks
+
+internal/queue/*    queue
+internal/notify/*   queue
