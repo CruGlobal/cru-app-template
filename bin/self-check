@@ -210,6 +210,12 @@ ensure_postgres() {
 go_iap_files="cmd/server/gate_iap.go internal/signin internal/config/config_iap.go internal/web/webtest/gate_iap.go"
 go_open_files="cmd/server/gate_open.go internal/web/webtest/gate_open.go"
 
+# The Go server stack's feature flags, by mode: a new app keeps the flag
+# client and its wiring, a port keeps the no-flags files and its docs instead
+# (stacks/server/go.manifest leaves the other out).
+go_flag_files="internal/flags internal/config/config_flags.go cmd/server/flags.go internal/web/flags.go"
+go_noflag_files="cmd/server/flags_none.go internal/web/flags_none.go docs/port/README.md docs/port/finishing.md"
+
 # probe_signin <work> <label>: build the activated Cloud Run app and run it as
 # a deploy behind IAP does, on the Go rows' Postgres. /up answers a request
 # with no credential, and / refuses it with a 401.
@@ -480,6 +486,56 @@ check_result() {
     check_go_docs "$work" "$label" "$type" "$mode"
   fi
 
+  # The Go server stack's mode: a new app has the flag client and a lint rule
+  # that keeps it in internal/flags; a port holds no flag client file and no
+  # flag import, and its lint rule refuses both.
+  if [ "$lang" = "go" ] && [ "$type" != "lambda" ] && [ -n "$mode" ]; then
+    local keep_flags drop_flags imports
+    # An import line of the client or of internal/flags in any Go file, and
+    # the client in either module file.
+    imports="$(
+      grep -rlE '^[[:space:]]*(import[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*[[:space:]]+)?"(github\.com/CruGlobal/cru-flags|[^"]*/internal/flags)(/[^"]*)?"$' \
+        "$work" --include='*.go' || true
+      grep -l 'github.com/CruGlobal/cru-flags' "$work/go.mod" "$work/go.sum" 2>/dev/null || true
+    )"
+    if [ "$mode" = "new" ]; then
+      keep_flags="$go_flag_files" drop_flags="$go_noflag_files"
+      if ! grep -q '^[[:space:]]*github.com/CruGlobal/cru-flags ' "$work/go.mod"; then
+        err "$label: a new app's go.mod does not require cru-flags"
+      fi
+      if ! grep -q '^        flag-client:$' "$work/.golangci.yml" ||
+         grep -q 'no-flags-in-a-port' "$work/.golangci.yml"; then
+        err "$label: a new app's .golangci.yml should keep the flag-client rule only"
+      fi
+      if ! grep -q 'Feature flags are wired in' "$work/AGENTS.md"; then
+        err "$label: AGENTS.md does not tell a new app how to add a flag"
+      fi
+    else
+      keep_flags="$go_noflag_files" drop_flags="$go_flag_files"
+      if [ -n "$imports" ]; then
+        err "$label: a port holds the flag client:"
+        echo "$imports"
+      fi
+      if ! grep -q '^        no-flags-in-a-port:$' "$work/.golangci.yml" ||
+         grep -q 'flag-client:' "$work/.golangci.yml"; then
+        err "$label: a port's .golangci.yml should keep the no-flags-in-a-port rule only"
+      fi
+      if ! grep -q 'Port rules' "$work/AGENTS.md" || ! grep -q 'This repo is a port, so the flag rules in this section' "$work/AGENTS.md"; then
+        err "$label: AGENTS.md lacks the port rules"
+      fi
+    fi
+    for f in $keep_flags; do
+      if [ ! -e "$work/$f" ]; then
+        err "$label: $f should be in the result"
+      fi
+    done
+    for f in $drop_flags; do
+      if [ -e "$work/$f" ]; then
+        err "$label: $f should have been left out"
+      fi
+    done
+  fi
+
   # Activation rewrites server code (the IAP gate, the Go module path), so
   # prove each activated server app, and the Go Lambda app, builds and passes
   # its own tests.
@@ -552,6 +608,9 @@ check_result() {
   fi
   if grep -rnE '^[[:space:]]*(//|#) /?CRU:(IAP|ECS)' "$work" --exclude-dir=node_modules; then
     err "$label: a CRU:IAP / CRU:ECS marker survived activation"
+  fi
+  if grep -rnE '^[[:space:]]*(//|#) /?CRU:(NEW|PORT)$' "$work" --exclude-dir=node_modules; then
+    err "$label: a CRU:NEW / CRU:PORT marker survived activation"
   fi
   # ECS has no IAP in front: no gate, no dependency, no dev bypass.
   if [ "$type" = "ecs" ] && grep -rniE 'cru[-_]?iap' "$work" --exclude-dir=node_modules; then
@@ -670,6 +729,16 @@ EOF
   for f in gone-on-ecs.txt gone-on-cloudrun.txt gone-in-new.txt kept.txt gone-in-port/a.txt; do
     echo "self-check fixture" > "$stack/cru-fixture/$f"
   done
+  cat > "$stack/cru-fixture/mode-lines.txt" <<'EOF'
+both modes
+# CRU:NEW
+new app only
+# /CRU:NEW
+  // CRU:PORT
+port only
+  // /CRU:PORT
+both modes again
+EOF
   cat >> "$work/stacks/server/go.manifest" <<'EOF'
 
 # Added by bin/self-check's fixture.
@@ -701,6 +770,14 @@ fixture_check() {
   fixture_expect "$work" "$label" cru-fixture/gone-in-new.txt "$in_new"
   fixture_expect "$work" "$label" cru-fixture/gone-in-port "$in_port"
   fixture_expect "$work" "$label" cru-fixture/kept.txt present
+
+  # Mode lines: the other mode's block and every marker line are gone.
+  local want_lines="both modes|new app only|both modes again"
+  [ "$mode" = "port" ] && want_lines="both modes|port only|both modes again"
+  if [ "$(paste -sd'|' "$work/cru-fixture/mode-lines.txt" 2>/dev/null)" != "$want_lines" ]; then
+    err "$label: cru-fixture/mode-lines.txt should hold only the $mode lines"
+    cat "$work/cru-fixture/mode-lines.txt" || true
+  fi
 
   if [ "$(sed -n 1p "$work/go.mod")" != "module $module" ]; then
     err "$label: go.mod should say 'module $module'"

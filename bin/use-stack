@@ -418,6 +418,44 @@ if [ "$family" = "server" ]; then
   fi
 fi
 
+# --- 2c. Lines that depend on the mode -----------------------------------------
+
+# In a stack with modes, lines between `# CRU:NEW` and `# /CRU:NEW` (or `//`)
+# are kept in a new app only, and lines between `# CRU:PORT` and
+# `# /CRU:PORT` in a port only. The marker lines go either way. The Go server
+# stack uses them in .golangci.yml, for the one lint rule that differs.
+strip_mode() {
+  local f
+  { grep -rlE --exclude-dir=node_modules '^[[:space:]]*(//|#) /?CRU:(NEW|PORT)$' "$stack" || true; } |
+  while IFS= read -r f; do
+    f="${f#"$stack"/}"
+    [ -f "$f" ] || continue # left out by the manifest
+    awk -v mode="$mode" '
+      /^[ \t]*(\/\/|#) CRU:NEW$/    { skip = (mode != "new"); next }
+      /^[ \t]*(\/\/|#) CRU:PORT$/   { skip = (mode != "port"); next }
+      /^[ \t]*(\/\/|#) \/CRU:(NEW|PORT)$/ { skip = 0; next }
+      !skip { print }
+    ' "$f" > "$f.use-stack.tmp"
+    cat "$f.use-stack.tmp" > "$f"
+    rm -f "$f.use-stack.tmp"
+  done
+}
+
+if [ -n "$mode" ]; then
+  strip_mode
+fi
+
+# A port uses no feature flags. The Go stack's flag client is left out by its
+# manifest (step 1); the dependency goes here, as ECS drops cru-iap.
+if [ "$mode" = "port" ] && [ "$lang" = "go" ]; then
+  echo "→ Removing the feature-flag client (a port uses no flags)…"
+  for f in go.mod go.sum; do
+    [ -f "$f" ] || continue
+    grep -v 'github.com/CruGlobal/cru-flags ' "$f" > "$f.use-stack.tmp" || true
+    mv "$f.use-stack.tmp" "$f"
+  done
+fi
+
 # The Go files that had the module name filled in, through gofmt (see step 2).
 if [ "${#go_module_gofiles[@]}" -gt 0 ]; then
   if command -v gofmt >/dev/null 2>&1; then
@@ -853,6 +891,51 @@ replace it with a real `web.Gate` (see `internal/web/gate.go`), and tell the
 user.
 EOF
   fi
+  # A new app has the flag client wired in; a port has none, and its own rules.
+  case "$mode" in
+    new)
+      cat >> "$blocks/agents" <<'EOF'
+
+**Feature flags are wired in.** `internal/flags` is the one package that talks
+to the flag service; the rest of the app reads a flag through a `flags.Flags`.
+To put new work behind a flag:
+
+1. Create it: `cru application flags create <name> -n <app> --description "…"`.
+   It starts off everywhere.
+2. Name it in `internal/flags/names.go`.
+3. Read it where the new work starts, and keep the old behavior when it is off.
+   `internal/web/flags.go` has the example flag (`example_task_summary`): a
+   handler asks `a.flagOn(flags.<Name>)`.
+4. Test both sides with `internal/flags/flagsfake`, as
+   `internal/web/flags_test.go` does.
+5. When the work has launched everywhere, delete the reads, the name and then
+   the flag.
+
+Never import `github.com/CruGlobal/cru-flags` outside `internal/flags` (the
+linter refuses it), and never add an on/off environment variable instead.
+EOF
+      ;;
+    port)
+      cat >> "$blocks/agents" <<'EOF'
+
+**Port rules.** This repo is a port of an existing app:
+
+- **The old app is the reference.** Its repo is read only. Read its code and
+  its tests, at the commit `docs/port/README.md` names, to learn what to build,
+  and port its tests with its code. Never write an expected value from what the
+  Go code prints.
+- **No feature flags.** There is no flag client, and the linter refuses
+  `github.com/CruGlobal/cru-flags` and an `internal/flags` package. No on/off
+  environment variable for a feature, and no config table of switches.
+  Unfinished work stays on its branch until it passes `make check` and review.
+- **Write it down.** A deliberate difference from the old app is one line in
+  `docs/port/differences.md`; a decision goes in `docs/port/decisions.md`; the
+  order of the work is `docs/port/work-plan.md`.
+- **When the port is done** and the old app is switched off,
+  `docs/port/finishing.md` turns this repo into a normal app with flags.
+EOF
+      ;;
+  esac
 elif [ "$lang" = "go" ]; then
   cat >> "$blocks/agents" <<'EOF'
 
@@ -955,6 +1038,16 @@ cp "stacks/docs/errors-$family-$lang.md" "$blocks/errors"
 # How to set up this stack's feature-flag client. One fragment per family and
 # language, because a Lambda function refreshes from its handler, not a timer.
 cp "stacks/docs/flags-$family-$lang.md" "$blocks/flags"
+# A port uses no flags, so its block says that instead.
+if [ "$mode" = "port" ]; then
+  cat > "$blocks/flags" <<'EOF'
+**This repo is a port, so the flag rules in this section do not apply to it
+yet.** It uses no feature flags and has no flag client: unfinished work stays on its
+branch until it is done, and nothing merges dark. Do not add the client, an
+on/off environment variable or a config table of switches. When the port is
+done, `docs/port/finishing.md` adds the flag client back.
+EOF
+fi
 
 # Only Cloud Run keeps the IAP gate (step 2b), so ECS and Lambda get these
 # blocks emptied.

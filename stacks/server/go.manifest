@@ -27,3 +27,23 @@ leave-out ecs      docs/sign-in.md          # IAP sign-in, Cloud Run only
 leave-out cloudrun cmd/server/gate_open.go
 leave-out cloudrun cmd/server/gate_open_test.go
 leave-out cloudrun internal/web/webtest/gate_open.go
+
+# Feature flags, by mode. A new app has the flag client wired in: the
+# internal/flags package (with its fake), its settings, the wiring in
+# cmd/server and the example flag in internal/web. A port uses no flags and
+# gets the no-flags files instead, so run.go and app.go are the same in both.
+# (bin/use-stack also strips the flag client from go.mod and go.sum in a
+# port, and keeps the matching depguard rule in .golangci.yml.)
+leave-out port     internal/flags
+leave-out port     internal/config/config_flags.go
+leave-out port     internal/config/config_flags_test.go
+leave-out port     cmd/server/flags.go
+leave-out port     cmd/server/flags_test.go
+leave-out port     internal/web/flags.go
+leave-out port     internal/web/flags_test.go
+leave-out new      cmd/server/flags_none.go
+leave-out new      internal/web/flags_none.go
+
+# A port's own docs: the plan, decisions, differences from the old app, and
+# how to finish.
+leave-out new      docs/port

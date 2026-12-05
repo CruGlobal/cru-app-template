@@ -90,6 +90,8 @@ something real to test. Replace it as the real app arrives.
 - `docs/sign-in.md`: sign-in behind IAP (Cloud Run only).
 - `docs/agents/`: how agents work here, and the brief templates.
 - `docs/notes/`: one handoff note per task.
+- `docs/port/` (a port only): the old app, the work plan, decisions,
+  differences from the old app, and how to finish the port.
 
 ### How agents work here
 

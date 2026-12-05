@@ -158,6 +158,13 @@ this platform — it is what replaces the `staging` branch v2 retired. Unfinishe
 work merges to `main` **dark** behind a flag, a demo on stage is a flag flip, and
 launching is a flag flip in production.
 
+**A port is the exception.** If line 3 of this file says this repo is a port
+of an existing app (the file `.cru-mode` holds `port`), it uses no feature
+flags at all: unfinished work stays on its branch until it is done, there is
+no flag client, and the rules below do not apply until the port is finished. The stack's own
+part, at the end of this section, says what to do instead. A new app
+(`.cru-mode` holds `new`, or there is no `.cru-mode`) follows everything below.
+
 - **`CRU_FLAGS_URL` is injected by the app's Terraform module** in
   release-candidate and production. It is absent locally, in CI and in `lab` — a
   supported state meaning *every flag is off*, never a misconfiguration.
@@ -350,7 +357,7 @@ helper; after activation this section names it and says how to use it.
   `terrabloks` MCP rather than configuring cloud resources by hand.
 - **Don't build a feature-flag system.** The pipeline already has one — see
   [Feature flags](#feature-flags). Use the official client for the language and
-  flip flags with `cru application flags`.
+  flip flags with `cru application flags`. A port uses no flags at all.
 - **Track work in Flightdeck.** File work you find but aren't doing now as a
   work item, not a TODO comment, and put an item's key in the title of the pull
   request that does it. See

@@ -16,7 +16,7 @@ func (a *App) home(c *Ctx) (Response, error) {
 	if err != nil {
 		return Response{}, err
 	}
-	return Page(views.Home(views.HomePage{Layout: c.Layout("Tasks"), Tasks: list})), nil
+	return Page(views.Home(views.HomePage{Layout: c.Layout("Tasks"), Tasks: list, Summary: a.taskSummary(list)})), nil
 }
 
 // taskShow is GET /tasks/{id}.

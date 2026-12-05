@@ -23,6 +23,7 @@ internal/config/*   core
 internal/testkit/*  core
 internal/errreport/* core
 internal/signin/*   core
+internal/flags/*    core
 
 internal/db/*       data
 internal/model/*    data

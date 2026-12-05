@@ -28,7 +28,8 @@ const usage = `usage: server [serve | worker | migrate]
 
 Settings come from the environment: APP_ENV, PORT, SESSION_SECRET,
 DATABASE_URL or DATABASE_HOST, DATABASE_NAME and DATABASE_USER, and on Cloud
-Run IAP_AUDIENCE (sign-in; serve needs it).
+Run IAP_AUDIENCE (sign-in; serve needs it). A new app also reads
+CRU_FLAGS_URL (feature flags; unset, every flag is off); a port has no flags.
 `
 
 // shutdownGrace is how long serve waits for open requests after SIGTERM.
@@ -102,6 +103,13 @@ func serve(ctx context.Context, getenv func(string) string, log *slog.Logger) er
 	if err != nil {
 		return err
 	}
+	// Feature flags: flags.go in a new app, flags_none.go in a port, which
+	// has none (bin/use-stack keeps one).
+	fl, err := newFlags(ctx, getenv, "serve", log)
+	if err != nil {
+		return err
+	}
+	defer fl.close()
 	pool, err := db.Open(ctx, cfg.Database)
 	if err != nil {
 		return err
@@ -118,12 +126,13 @@ func serve(ctx context.Context, getenv func(string) string, log *slog.Logger) er
 		Log:    log,
 		Tasks:  tasks.New(pool, notify.Log{Logger: log}),
 		Gate:   gate,
+		Flags:  fl.forWeb(),
 		Report: report,
 	})
 	if err != nil {
 		return err
 	}
-	return listen(ctx, cfg, log, app)
+	return listen(ctx, cfg, log, fl.handler(app))
 }
 
 // worker runs the job queue until SIGTERM. It also answers GET /up on $PORT
@@ -140,6 +149,13 @@ func worker(ctx context.Context, getenv func(string) string, log *slog.Logger) e
 	// what is queued before the worker returns.
 	report := errreport.New(cfg.ErrReport)
 	defer report.Close()
+	// The worker's flags poll in the background (flags.go says why). Hand
+	// fl to a job handler that needs to read a flag.
+	fl, err := newFlags(ctx, getenv, "worker", log)
+	if err != nil {
+		return err
+	}
+	defer fl.close()
 	pool, err := db.Open(ctx, cfg.Database)
 	if err != nil {
 		return err
