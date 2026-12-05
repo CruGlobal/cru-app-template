@@ -1,5 +1,17 @@
-# CRU:IAP
-# Keeps .env.development out of the image: its dev identity would sign anyone in without IAP.
-# /CRU:IAP
-# CRU:ECS # Keeps local env files such as .env.development out of the image.
-.env*
+# The build context for the Dockerfile. This is an allow-list: everything is
+# left out unless it is named below. So .git, local env files such as
+# .env.development, docs, scripts and local build output never reach the
+# image or the build cache.
+#
+# A new top-level directory of Go code that cmd/server imports must be added
+# here, or the image build fails with a missing package.
+*
+!go.mod
+!go.sum
+!api/
+!cmd/
+!internal/
+
+# Tests are not compiled into the binary.
+**/*_test.go
+**/testdata/

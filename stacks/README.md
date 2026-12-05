@@ -1,6 +1,6 @@
 # Starter stacks
 
-`bin/use-stack <type> <language>` copies one of these to the repo root and
+`bin/use-stack <type> <language> [--port]` copies one of these to the repo root and
 deletes the rest. Two axes:
 
 | Axis         | Values                           |
@@ -88,11 +88,71 @@ app shows the commands).
 - A dependency manifest, and a minimal app that already builds and works.
 
 The Go stacks also ship `.golangci.yml` and pin `golangci-lint` in
-`.tool-versions`, because their CI lints. Keep the two Go stacks on the same Go
-and golangci-lint versions. Their `go.mod` names the module
-`__CRU_GO_MODULE__`, which `bin/use-stack` replaces with the repository's path
-(`github.com/<owner>/<repo>`, from the `origin` remote or else the directory
-name).
+`.tool-versions`. The Lambda stack's CI runs the linter with
+golangci-lint-action. The server stack's CI runs only `make check`, which runs
+the linter pinned in its `tools/go.mod`; a test there keeps that pin equal to
+`.tool-versions`. Keep the two Go stacks on the same Go and golangci-lint
+versions. Their Go files and `go.mod` name the module `__CRU_GO_MODULE__`,
+which `bin/use-stack` replaces in every file of the stack with the
+repository's path (`github.com/<owner>/<repo>`, from the `origin` remote or
+else the directory name), then runs `gofmt` on the Go files.
+
+## The Go server stack
+
+`stacks/server/go` is a full stack, not a minimal one: a web app on Postgres
+(templ pages, sqlc queries, a cookie session), sign-in behind IAP on Cloud
+Run, a job queue in Postgres, error reports to Flightdeck, the flag client
+in a new app, one gate (`make check`, the only thing its CI runs), and tooling
+for several coding agents at once. One binary, `/server`, has three roles:
+the web app, a queue worker and a migrate job. Its own docs are in
+`stacks/server/go/docs/`, and they are copied into the app with it; start at
+`docs/first-hour.md`. The AGENTS.md text for it is
+`stacks/docs/agents-server-go.md`, and `readme-server-go.md` and
+`quickstart-server-go.md` add to README.md and QUICK_START.md.
+
+On ECS it has **no sign-in**: ECS has nothing in front of the app that signs
+people in, so the example app's pages, forms and API are open to anyone who
+can reach it. `bin/use-stack ecs go` says so in a warning and in AGENTS.md.
+
+### The manifest
+
+A stack may have a manifest beside its folder,
+`stacks/<family>/<language>.manifest`. Only the Go server stack has one
+today, `stacks/server/go.manifest`. It is not copied into the app.
+`bin/use-stack` reads it (its "The stack's manifest" section is the full
+spec). One entry per line, `#` starts a comment:
+
+- `modes new port`: the stack offers the two modes below.
+- `leave-out <when> <path>`: leave a file or a folder of the stack out of
+  the app when `<when>` holds. `<when>` is a type (`ecs`, `cloudrun`,
+  `lambda`) or a mode (`new`, `port`). A path that is not in the stack stops
+  activation, so a renamed file cannot be missed.
+
+This is how the Go server stack swaps whole files by runtime (the IAP gate
+and its tests for Cloud Run, the open gate for ECS) and by mode, where the
+other languages use marker lines inside a file.
+
+### New app or port: the two modes
+
+`bin/use-stack <ecs|cloudrun> go` makes a **new app**, and
+`bin/use-stack <ecs|cloudrun> go --port` a **port** of an existing app. With
+neither `--port` nor `--new`, it asks once when it runs in a terminal, and
+picks a new app when it does not (CI, a script, most agents). Only a stack
+with a `modes` line offers this; `--port` on any other stack is refused.
+
+The answer is a fact about the repo, set once. It is written to `.cru-mode`
+(`new` or `port`, for tools) and to line 3 of AGENTS.md (for agents), and a
+test in the app fails when the two disagree. It is never an environment
+variable and is never read at run time.
+
+- A **new app** merges unfinished work dark behind a feature flag, so it has
+  the flag client wired in.
+- A **port** uses no feature flags: unfinished work stays on its branch until
+  it is done. It has no flag client, a lint rule forbids one, and it gets
+  `docs/port/` and the port rules in AGENTS.md.
+
+Everything else is the same in both modes: the gate, sign-in, the queue,
+error reports, the image and the pipeline.
 
 ## The database helper (server stacks only)
 
@@ -100,7 +160,9 @@ Each `stacks/server/<language>/` also ships a small Cloud SQL connection helper
 (`src/db.ts`, `app/db.py`, `lib/db.rb` or `internal/db/db.go`). ECS and Cloud Run
 share it. It does
 nothing until the app calls it, and it uses IAM login only when the `DATABASE_*`
-variables are set, so an ECS app is unaffected. Lambda stacks have none.
+variables are set, so an ECS app is unaffected. Lambda stacks have none. (The
+Go server app does call it: its roles need a database, and it has migrations
+and a migrate role of its own.)
 
 Its docs live in `stacks/docs/database-<language>.md`. `bin/use-stack` copies the
 one for the chosen language into the `CRU:DATABASE` blocks of README.md,
@@ -110,9 +172,10 @@ AGENTS.md and QUICK_START.md. Change the helper and its fragment together.
 
 Each server stack checks Google IAP's signed assertion with
 [`cru-iap`](https://github.com/CruGlobal/cru-iap) (`src/app.ts`, `app/main.py`,
-`lib/app.rb` or `cmd/server/iap.go`). Every route but `/up` needs a verified
+`lib/app.rb` or `internal/signin`). Every route but `/up` needs a verified
 assertion, else 401 with an `iap_rejected` log line. It fails closed in every
-environment, even with `IAP_AUDIENCE` unset. `/up` stays open because it is the
+environment, even with `IAP_AUDIENCE` unset (the Go server refuses to start
+then). `/up` stays open because it is the
 health check, and the probe calls the container directly, not through IAP.
 
 The gate is for Cloud Run only. ECS has no IAP in front, so there it would 401
@@ -121,16 +184,20 @@ when it sees `IAP_AUDIENCE` or Cloud Run). So `bin/use-stack` strips it for ECS:
 lines between `// CRU:IAP` and `// /CRU:IAP` (or `#`) are the gate, and a
 `// CRU:ECS ` line is its ECS replacement, commented out. Cloud Run keeps the
 gate and drops the ECS lines; ECS does the opposite, and also loses `cru-iap`
-from its manifest, `cmd/server/iap.go` and `.env.development.example`. Keep
+from its manifest and `.env.development.example`. The Go stack swaps whole
+files instead of lines: `stacks/server/go.manifest` leaves out
+`cmd/server/gate_iap.go` and the other sign-in files for ECS, and
+`cmd/server/gate_open.go` (which lets everyone in) for Cloud Run. Keep
 the markers whole-line, and keep both versions building: CI activates every
 combo and runs its tests.
 
 Locally, `CRU_IAP_DEV_BYPASS_EMAIL` supplies the identity. Each stack ships
 `.env.development.example` with a `replace-me@cru.org` placeholder. Each dev
 copies it to `.env.development` (gitignored) and sets their own email; without
-that file, local requests get a 401. Only the local run command reads it
-(`npm run dev`, `python -m app.main`, puma outside production, `go run`), and
-`.dockerignore` keeps it out of the image.
+that file, local requests get a 401 (the Go server refuses to start instead).
+Only the local run command reads it (`npm run dev`, `python -m app.main`, puma
+outside production, `make run` for Go), and `.dockerignore` keeps it out of
+the image.
 cru-iap also refuses the bypass when `IAP_AUDIENCE` is set or on Cloud Run.
 Ruby also strips `X-Forwarded-Host`, which Rack would otherwise trust for the
 host.
@@ -149,6 +216,10 @@ in its error reporting depends on the framework it grows into. Each example was
 run against a fake Rollbar endpoint before it went in: keep it that way when you
 change one, because a broken example here is copied into every new app.
 
+The Go server stack is the exception: it has error reporting wired in
+(`internal/errreport`), with its own tests, so its fragment says where the
+code is instead of showing code to add.
+
 ## Feature flag examples
 
 Every stack also has an example of setting up its feature-flag client, in
@@ -159,3 +230,6 @@ ones wait for the first fetch before serving; the Lambda ones refresh from the
 handler, because Lambda freezes the function between invocations and a
 background timer would not run. Each example was run against a local flag
 document before it went in: keep it that way.
+
+The Go server stack is the exception here too: a new app has the flag client
+wired in, with its own tests, and a port has none (see the two modes above).

@@ -1,26 +1,31 @@
-`internal/db/db.go` connects to Cloud SQL Postgres. Call `db.Open(ctx)` to get a
-[`pgx`](https://github.com/jackc/pgx) connection pool.
+`internal/db/db.go` connects to Cloud SQL Postgres. `db.Open(ctx, cfg.Database)`
+returns a [`pgx`](https://github.com/jackc/pgx) connection pool, where `cfg`
+is the app's settings from `config.Load` (`internal/config`, the one place that
+reads the environment).
 
-Nothing connects at startup. The pool opens connections only when your code runs
-a query, so an app with no database is unaffected and `/up` keeps working.
+The app already does this: the `serve` and `worker` roles open one pool when
+they start, ping it once so a wrong setting stops the start, share it, and
+close it on shutdown (`cmd/server/run.go`). A pool is safe to use from many
+goroutines at once.
 
 ```go
-// Import it as "<module>/internal/db", where <module> is the path after
-// `module` in go.mod.
-pool, err := db.Open(ctx)
+// Import them as "<module>/internal/config" and "<module>/internal/db",
+// where <module> is the path after `module` in go.mod.
+cfg, err := config.Load(os.Getenv)
+if err != nil {
+	return err
+}
+pool, err := db.Open(ctx, cfg.Database)
 if err != nil {
 	return err
 }
 defer pool.Close()
-
-var now time.Time
-if err := pool.QueryRow(ctx, "select now()").Scan(&now); err != nil {
-	return err
-}
 ```
 
-Open the pool once, share it, and close it on shutdown. A pool is safe to use
-from many goroutines at once.
+Queries are not written by hand: they are SQL in `internal/db/queries`, which
+sqlc turns into typed Go in `internal/db/sqlcdb` (`make generate`).
+`docs/database.md` has the local Postgres, migrations, queries and test
+databases.
 
 New apps on the shared Cloud SQL setup log in with **IAM** on Cloud Run. The
 Cloud Run service account is the database user, so there is no password to
@@ -46,29 +51,24 @@ The helper picks a mode from those variables:
 - **Password mode** (works anywhere, including ECS): `DATABASE_URL` or
   `DATABASE_PASSWORD` is set. The helper uses it and does no IAM work. With
   `DATABASE_PASSWORD`, the host, database and user come from `DATABASE_HOST`,
-  `DATABASE_NAME` and `DATABASE_USER`. This is also how you point the app at a
-  local Postgres, for example
-  `DATABASE_URL=postgres://user:pass@localhost:5432/mydb`. pgx reads `sslmode`
-  from the URL, or from `PGSSLMODE`, the way `psql` does: `require` encrypts
-  without checking the server certificate, `verify-ca` and `verify-full` check
-  it, `disable` turns TLS off, and nothing at all means `prefer`, which tries TLS
-  and falls back to a plain connection.
-- **Off**: neither is set. `db.Open` returns an error that names the missing
-  variables.
+  `DATABASE_NAME` and `DATABASE_USER`. This is also how the app reaches the
+  local Postgres: the Makefile sets `DATABASE_URL` for `make run`, `make
+  worker` and `make migrate`. pgx reads `sslmode` from the URL, or from
+  `PGSSLMODE`, the way `psql` does: `require` encrypts without checking the
+  server certificate, `verify-ca` and `verify-full` check it, `disable` turns
+  TLS off, and nothing at all means `prefer`, which tries TLS and falls back to
+  a plain connection.
+- **Off**: neither is set. `config.Load` returns an error that names the
+  missing variables, so no role starts.
 
-**Migrations.** A migrations job uses the same variables and the same helper, so
-if you turn on `database_migrations` in the Terraform, call `db.Open` from your
-migration code. The job runs the app's image with the Terraform's `command` in
-place of the image's `CMD`, and the image holds only `/server`. So either give
-the server a `migrate` subcommand and set `command = ["/server", "migrate"]`, or
-build a second binary (say `cmd/migrate`) into the image next to `/server` and
-set `command = ["/migrate"]`. Keep `CMD`, not `ENTRYPOINT`, in the Dockerfile:
-on ECS the job's `command` replaces only `CMD`, so with an `ENTRYPOINT` the job
-would start a second web server instead of migrating.
-
-**Adding it to an existing app.** Copy `stacks/server/go/internal/db/db.go` from
-the [template repo](https://github.com/CruGlobal/cru-app-template) into the app,
-then run `go get github.com/jackc/pgx/v5 golang.org/x/oauth2` and `go mod tidy`.
+**Migrations.** SQL files in `internal/db/migrations`, applied by the app's own
+`server migrate` role (`make migrate` on your machine). In the cloud they run
+as the deploy's migrations job: turn on `database_migrations` in the Terraform
+with `command = ["/server", "migrate"]`. The job uses the same variables and
+the same helper. The module's default command is the Rails one, so a Go app
+must set it. Keep `CMD`, not `ENTRYPOINT`, in the Dockerfile: on ECS the job's
+`command` replaces only `CMD`, so with an `ENTRYPOINT` the job would start a
+second web server instead of migrating. `docs/roles.md` has the three roles.
 
 Do not put a database password in the repo. If you must use password mode, get
 the value from the platform's secrets (see QUICK_START.md).

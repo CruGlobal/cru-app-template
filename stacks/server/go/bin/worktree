@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# bin/worktree [--from <ref>] <name> [<area>]: one task, one branch, one
+# worktree.
+#
+# Makes <repo>.wt/<name> on a new branch <name>, cut from local main (or
+# --from <ref>). The worktree gets its own git-ignored .env.development, so
+# agents working side by side never share a port, a database or a temp
+# folder. It holds the main checkout's .env.development (your sign-in email
+# and the like), then these lines, which win:
+#
+#   PORT            its own dev server port, the first free one from 8101
+#   TEST_DB_PREFIX  its own test databases: <DefaultPrefix><name>_
+#   DATABASE_URL    its own dev database, app_dev_<name> on the local Postgres
+#   TMPDIR          its own temp folder, under its tmp/
+#   AREA            <area>, when given: the ownership.txt area this task works
+#                   in (bin/check-ownership and make check-slice read it)
+#
+# and the commit hook is installed. <name> and <area> are lower case
+# letters, digits and dashes, for example abc-123-fix-login. An existing
+# branch or path is refused: a merged branch is never continued, cut a new
+# one.
+set -euo pipefail
+
+die() {
+  echo "bin/worktree: $*" >&2
+  exit 2
+}
+
+from=main
+if [ "${1:-}" = --from ]; then
+  [ $# -ge 2 ] || die "--from needs a ref"
+  from="$2"
+  shift 2
+fi
+[ $# -ge 1 ] && [ $# -le 2 ] || die "usage: bin/worktree [--from <ref>] <name> [<area>]"
+name="$1"
+area="${2:-}"
+pattern='^[a-z0-9][a-z0-9-]*$'
+[[ "$name" =~ $pattern ]] || die "the name is lower case letters, digits and dashes: $name"
+[ -z "$area" ] || [[ "$area" =~ $pattern ]] || die "the area is lower case letters, digits and dashes: $area"
+
+common="$(git rev-parse --path-format=absolute --git-common-dir)"
+repo="$(dirname "$common")"
+path="$repo.wt/$name"
+
+if [ -n "$area" ] && [ -f "$repo/ownership.txt" ] &&
+  ! awk -v a="$area" '!/^[[:space:]]*(#|$)/ && $2 == a { found = 1 } END { exit !found }' "$repo/ownership.txt"; then
+  die "ownership.txt names no area $area"
+fi
+
+base="$(sed -n 's/^[[:space:]]*DefaultPrefix = "\(.*\)"$/\1/p' "$repo/internal/testkit/db.go" 2>/dev/null || true)"
+[ -n "$base" ] || die "cannot read DefaultPrefix from internal/testkit/db.go"
+under="$(printf '%s' "$name" | tr '-' '_')"
+prefix="${base}${under}_"
+[ "${#prefix}" -le 36 ] || die "the test database prefix $prefix is over 36 characters; pick a shorter name"
+
+git rev-parse -q --verify "$from^{commit}" >/dev/null || die "no $from to cut the branch from"
+git rev-parse -q --verify "refs/heads/$name" >/dev/null && die "the branch $name already exists"
+[ ! -e "$path" ] || die "$path already exists"
+
+# The first port from 8101 that no other worktree's .env.development uses.
+used="$(git worktree list --porcelain | sed -n 's/^worktree //p' |
+  while IFS= read -r wt; do sed -n 's/^PORT=//p' "$wt/.env.development" 2>/dev/null || true; done)"
+port=8101
+while printf '%s\n' "$used" | grep -qx "$port"; do port=$((port + 1)); done
+
+db_port="$(sed -n 's/^DB_PORT=//p' "$repo/.env.development" 2>/dev/null | tail -n 1)"
+
+git worktree add --quiet -b "$name" "$path" "$from"
+env_file="$path/.env.development"
+{
+  if [ -f "$repo/.env.development" ]; then
+    grep -vE '^(PORT|TEST_DB_PREFIX|DATABASE_URL|TMPDIR|AREA)=' "$repo/.env.development" || true
+  fi
+  echo "# bin/worktree wrote the lines below for the worktree $name. Git ignores this file."
+  echo "PORT=$port"
+  echo "TEST_DB_PREFIX=$prefix"
+  echo "DATABASE_URL=postgres://app:app@localhost:${db_port:-54329}/app_dev_${under}?sslmode=disable"
+  echo "TMPDIR=$path/tmp/tmpdir"
+  if [ -n "$area" ]; then echo "AREA=$area"; fi
+} > "$env_file"
+mkdir -p "$path/tmp/tmpdir"
+git -C "$path" check-ignore -q .env.development || die ".env.development is not ignored in $path; do not commit it"
+(cd "$path" && scripts/install-hooks)
+
+echo "worktree: $path"
+echo "  branch $name from $from; dev port $port; test databases $prefix*${area:+; area $area}"
+echo "  its dev database is app_dev_${under}; create it in the main checkout, which runs the one local Postgres:"
+echo "  (cd $repo && docker compose exec db createdb -U app app_dev_${under})"

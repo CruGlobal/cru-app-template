@@ -1,5 +1,5 @@
 # GO_VERSION set by build.sh from .tool-versions
-ARG GO_VERSION=1.27.1
+ARG GO_VERSION=1.27.4
 # The builder runs on the build machine's own platform and cross-compiles for
 # the image's platform (build.sh asks for linux/amd64), so it is fast on an
 # arm64 Mac too.

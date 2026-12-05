@@ -1,0 +1,37 @@
+# ownership.txt: which area owns which paths, for bin/check-ownership and
+# make check-slice. One "<glob> <area>" per line. The first line that
+# matches a path wins, and "dir/*" covers everything under dir.
+#
+# A path no line matches is free for every area, and so is a _test.go file,
+# except under the gate area: the gate's tests are the gate. Keep it coarse,
+# one line per folder; give each area of your app a line as it grows.
+# bin/worktree <name> <area> records a worktree's area. Using it is
+# optional: with no area, or no ownership.txt, nothing is checked.
+
+Makefile            gate
+.golangci.yml       gate
+ownership.txt       gate
+scripts/*           gate
+bin/*               gate
+.githooks/*         gate
+.github/*           gate
+tools/*             gate
+internal/opstest/*  gate
+
+cmd/*               core
+internal/config/*   core
+internal/testkit/*  core
+internal/errreport/* core
+internal/signin/*   core
+internal/flags/*    core
+
+internal/db/*       data
+internal/model/*    data
+
+internal/web/*      web
+api/*               web
+
+internal/tasks/*    tasks
+
+internal/queue/*    queue
+internal/notify/*   queue

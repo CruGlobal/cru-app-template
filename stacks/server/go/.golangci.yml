@@ -1,32 +1,125 @@
-# golangci-lint settings. CI runs `golangci-lint run` as part of the
-# lint-and-build check, at the version pinned in .tool-versions. On top of the
-# default linters (errcheck, govet, ineffassign, staticcheck, unused), these
-# catch a few more real bugs without arguing about style.
+# golangci-lint v2. Run with `make lint` (the version is pinned in tools/go.mod).
 version: "2"
 
+run:
+  timeout: 10m
+  tests: true
+
 linters:
+  default: none
   enable:
-    - misspell # common misspellings in comments and strings
-    - noctx # HTTP requests and SQL queries made without a context
-    - thelper # test helpers that forget t.Helper()
-    - usetesting # os.Setenv and friends where the testing package has a safer one
+    # The required set. internal/opstest pins these names.
+    - errcheck
+    - errorlint
+    - gosec
+    - staticcheck
+    - govet
+    - ineffassign
+    - unused
+    - exhaustive
+    - bodyclose
+    - noctx
+    - rowserrcheck
+    - sqlclosecheck
+    - misspell
+    - unconvert
+    - nolintlint
+    # Cheap, high-signal extras.
+    - asciicheck
+    - bidichk
+    - copyloopvar
+    - durationcheck
+    - errchkjson
+    - errname
+    - fatcontext
+    - intrange
+    - makezero
+    - mirror
+    - nilerr
+    - nilnesserr
+    - predeclared
+    - reassign
+    - sloglint
+    - thelper
+    - usestdlibvars
+    - wastedassign
+    # Which packages may import what (the rules under settings): only
+    # internal/errreport imports the Rollbar SDK, and the flag client rule.
+    - depguard
+  settings:
+    depguard:
+      rules:
+        errreport:
+          files:
+            - $all
+            - "!**/internal/errreport/*.go"
+          deny:
+            - pkg: github.com/rollbar/rollbar-go
+              desc: report errors through internal/errreport, the one place the Rollbar SDK is set up
+        # The feature-flag client. bin/use-stack keeps one of these two
+        # rules, by the repo's mode (.cru-mode); internal/opstest checks it
+        # kept the right one.
+        # CRU:NEW
+        # A new app: only internal/flags talks to the flag service. The rest
+        # of the app asks a flags.Flags.
+        flag-client:
+          files:
+            - $all
+            - "!**/internal/flags/*.go"
+          deny:
+            - pkg: github.com/CruGlobal/cru-flags
+              desc: only internal/flags imports the flag client; read flags through a flags.Flags
+        # /CRU:NEW
+        # CRU:PORT
+        # A port uses no feature flags (AGENTS.md): unfinished work stays on
+        # its branch until it is done.
+        no-flags-in-a-port:
+          files:
+            - $all
+          deny:
+            - pkg: github.com/CruGlobal/cru-flags
+              desc: this repo is a port, and a port uses no feature flags (AGENTS.md)
+            - pkg: __CRU_GO_MODULE__/internal/flags
+              desc: this repo is a port, and a port uses no feature flags (AGENTS.md)
+        # /CRU:PORT
+    exhaustive:
+      # A `default:` does NOT excuse a missing case: every typed-enum switch
+      # names every value, so adding a value is a compile-time-visible change.
+      default-signifies-exhaustive: false
+      check:
+        - switch
+        - mapliteral
+    govet:
+      enable-all: true
+      disable:
+        - fieldalignment
+        - shadow
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+    sloglint:
+      no-mixed-args: true
+      kv-only: true
+    errcheck:
+      check-type-assertions: true
   exclusions:
-    generated: lax
+    generated: strict
     presets:
-      - comments
-      - common-false-positives
-      - legacy
       - std-error-handling
+    rules:
+      # Tests build fixtures with fixed file modes, literal SQL and bare cookies, and run the built binary.
+      - path: _test\.go
+        linters:
+          - gosec
+        text: "G(101|124|202|204|304|306|404)"
 
 formatters:
   enable:
     - gofmt
-    - gofumpt # a stricter gofmt
-    - goimports # gofmt plus grouped, pruned imports
+    - goimports
   settings:
-    gofmt:
-      rewrite-rules:
-        - pattern: interface{}
-          replacement: any
+    goimports:
+      local-prefixes:
+        - __CRU_GO_MODULE__
   exclusions:
-    generated: lax
+    generated: strict

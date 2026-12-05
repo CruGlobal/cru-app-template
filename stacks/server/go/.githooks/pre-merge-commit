@@ -1,0 +1,5 @@
+#!/bin/sh
+# .githooks/pre-merge-commit: a merge that git commits by itself is held to
+# the same rule as any commit. Merge with `git merge --no-commit --no-ff`,
+# run make check, then commit.
+exec "$(dirname "$0")/pre-commit"

@@ -1,0 +1,1335 @@
+#!/usr/bin/env bash
+# The template's self-check. It activates stacks in throwaway copies of this
+# repo, checks that bin/use-stack left each copy in the shape an app expects,
+# and builds and tests each activated app. CI runs exactly this script (the
+# lint-and-build job in .github/workflows/ci.yml). Run it yourself before you
+# push a change to bin/use-stack or to a stack.
+#
+#   bin/self-check                                   every row
+#   bin/self-check <type> <language> [--port|--new]  one combo
+#   bin/self-check fixture                           the fixture rows only
+#
+# The rows: every (type, language) combo, in the order ecs, cloudrun, lambda
+# by nodejs, ruby, python, go (lambda ruby and lambda python must be refused),
+# with the Go server stack's port mode right after each Go server row (ecs go
+# --port, cloudrun go --port), then the fixture rows, which add a few files to
+# a copy of the Go server stack to prove the manifest, the modes, the module
+# name fill-in (gofmt and the import formatter, with a short and a long module
+# path) and the Dependabot entry for tools/go.mod.
+#
+# Every Go server row (ecs go, ecs go --port, cloudrun go, cloudrun go
+# --port) runs the activated app's `make check` with Postgres, and the full
+# run fails unless each of them, and lambda go, passed. The cloudrun go and
+# ecs go rows also check the image: built with the result's own build.sh, it
+# runs as a non-root user with CMD ["/server"] and no ENTRYPOINT, holds a
+# static binary with no known vulnerability, migrates an empty database,
+# runs the worker, answers /up (with the database cut off too) and stops
+# cleanly on SIGTERM. With no Docker the image check says "skipped: no
+# docker", which fails the row when CI is set.
+#
+# It copies the working tree (tracked files, plus untracked files git does not
+# ignore), so uncommitted changes are checked too. The copies and their logs go
+# under $SELF_CHECK_DIR, default $RUNNER_TEMP in CI and a new temporary folder
+# elsewhere, one folder per row (<type>-<language>, the name the Go module
+# falls back to). They are left there for you to look at.
+#
+# Needs what the stacks need: git, Node and npm, Python 3 (with venv), Ruby and
+# Bundler, Go, make, Docker, and curl. The Go rows run the Go version in the stack's
+# .tool-versions (GOTOOLCHAIN), so any Go new enough to switch toolchains will
+# do. The Go server rows run the activated app's own gate, `make check`, whose
+# tests need Postgres: the script starts one throwaway Postgres container for
+# them on a free 127.0.0.1 port (named cat-self-check-pg-<pid>) and removes it
+# when it ends. Set SELF_CHECK_DATABASE_URL to a server where the user may
+# CREATE DATABASE to use that instead. bin/use-stack deletes this script when
+# it activates a stack.
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+
+usage() {
+  cat >&2 <<'EOF'
+Usage: bin/self-check                                   every row
+       bin/self-check <type> <language> [--port|--new]  one combo
+       bin/self-check fixture                           the fixture rows only
+EOF
+}
+
+if [ ! -d "$root/stacks" ] || [ ! -x "$root/bin/use-stack" ]; then
+  echo "Error: no stacks/ or bin/use-stack here. The self-check runs only in cru-app-template itself." >&2
+  exit 1
+fi
+
+types="ecs cloudrun lambda"
+langs="nodejs ruby python go"
+
+rows=()
+full_run=0
+case "${1:-}" in
+  "")
+    full_run=1
+    for type in $types; do
+      for lang in $langs; do
+        rows+=("combo $type $lang")
+        # The Go server stack's port mode is a row of its own.
+        if [ "$lang" = "go" ] && [ "$type" != "lambda" ]; then
+          rows+=("combo $type $lang --port")
+        fi
+      done
+    done
+    rows+=("fixture")
+    ;;
+  -h | --help)
+    usage
+    exit 0
+    ;;
+  fixture)
+    [ "$#" -eq 1 ] || { usage; exit 1; }
+    rows+=("fixture")
+    ;;
+  *)
+    if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
+      usage
+      exit 1
+    fi
+    case " $types " in *" $1 "*) ;; *) echo "Error: unknown type '$1'." >&2; usage; exit 1 ;; esac
+    case " $langs " in *" $2 "*) ;; *) echo "Error: unknown language '$2'." >&2; usage; exit 1 ;; esac
+    case "${3:-}" in
+      "" | --port | --new) ;;
+      *) echo "Error: unknown option '$3'." >&2; usage; exit 1 ;;
+    esac
+    rows+=("combo $1 $2 ${3:-}")
+    ;;
+esac
+
+if [ -n "${SELF_CHECK_DIR:-}" ]; then
+  base="$SELF_CHECK_DIR"
+  mkdir -p "$base"
+elif [ -n "${RUNNER_TEMP:-}" ]; then
+  base="$RUNNER_TEMP"
+else
+  base="$(mktemp -d "${TMPDIR:-/tmp}/self-check.XXXXXX")"
+fi
+base="$(cd "$base" && pwd)"
+case "$base/" in
+  "$root"/*)
+    echo "Error: SELF_CHECK_DIR must be outside the repo ($base)." >&2
+    exit 1
+    ;;
+esac
+
+# Every install and download cache stays under $base, never in a global
+# place: npm's cache, pip's cache (the Python rows install into a venv beside
+# their copy), and Bundler's gems (one folder per Ruby row). Go's module and
+# build caches stay where Go keeps them.
+export npm_config_cache="$base/cache/npm"
+export PIP_CACHE_DIR="$base/cache/pip"
+export PIP_DISABLE_PIP_VERSION_CHECK=1
+export BUNDLE_USER_HOME="$base/cache/bundle-home"
+
+fail=0
+err() {
+  if [ -n "${GITHUB_ACTIONS:-}" ]; then
+    echo "::error::$*"
+  else
+    echo "✗ $*"
+  fi
+  fail=1
+}
+
+# What every grep over a whole result skips: binary files (a Go binary holds
+# its module's paths, so one built before activation holds the placeholder),
+# the binaries `go build` writes at a Go app's root (server, handler; the
+# template's own CI builds the Lambda stack in place, which leaves a handler
+# that the copy takes along), node_modules and .git.
+result_grep=(-I --exclude-dir=node_modules --exclude-dir=.git --exclude=server --exclude=handler)
+
+# --- What every row starts from ------------------------------------------------
+
+snapshot="$base/source.tar"
+(
+  cd "$root"
+  git ls-files -z -co --exclude-standard |
+    while IFS= read -r -d '' f; do
+      if [ -e "$f" ] || [ -L "$f" ]; then printf '%s\0' "$f"; fi
+    done |
+    tar -cf "$snapshot" --null -T -
+)
+
+fresh_copy() {
+  rm -rf "$1" "$1.log" "$1.test.log" "$1.probe.log" "$1.server" "$1.venv" "$1.bundle" \
+    "$1.image.log" "$1.image-server" "$1.build.log" "$1.format.log"
+  mkdir -p "$1"
+  tar -xf "$snapshot" -C "$1"
+}
+
+# The YAML check needs PyYAML. CI installs it; elsewhere, use a small venv
+# when the python3 on PATH does not have it.
+yaml_python=""
+find_yaml_python() {
+  [ -z "$yaml_python" ] || return 0
+  if python3 -c 'import yaml' 2>/dev/null; then
+    yaml_python="python3"
+  else
+    if [ ! -x "$base/yaml-venv/bin/python" ]; then
+      python3 -m venv "$base/yaml-venv"
+      "$base/yaml-venv/bin/pip" install --quiet pyyaml
+    fi
+    yaml_python="$base/yaml-venv/bin/python"
+  fi
+}
+
+# The Go version a stack pins, from its .tool-versions.
+golang_version() {
+  awk '$1 == "golang" { print $2 }' "$1/.tool-versions"
+}
+
+# Go, run as the version in .tool-versions, the one Go version source.
+go_pinned() {
+  local dir="$1"
+  shift
+  (cd "$dir" && env -u GOROOT GOTOOLCHAIN="go$(golang_version "$dir")" go "$@")
+}
+
+# The Postgres the Go server rows' tests use: SELF_CHECK_DATABASE_URL, or a
+# throwaway container started on first use and removed when the script ends.
+pg_url="${SELF_CHECK_DATABASE_URL:-}"
+pg_container=""
+stop_postgres() {
+  if [ -n "$pg_container" ]; then
+    docker rm -f "$pg_container" >/dev/null 2>&1 || true
+    pg_container=""
+  fi
+}
+# The image check's containers, network and image (image_cleanup below).
+img_prefix="cat-self-check-img-$$"
+image_cleanup() {
+  local c
+  command -v docker >/dev/null 2>&1 || return 0
+  for c in $(docker ps -aq --filter "name=^$img_prefix-" 2>/dev/null); do
+    docker rm -f "$c" >/dev/null 2>&1 || true
+  done
+  for c in $(docker network ls -q --filter "name=^$img_prefix-" 2>/dev/null); do
+    docker network rm "$c" >/dev/null 2>&1 || true
+  done
+  for c in $(docker images -q --filter "reference=$img_prefix-*" 2>/dev/null | LC_ALL=C sort -u); do
+    docker rmi -f "$c" >/dev/null 2>&1 || true
+  done
+}
+trap 'stop_postgres; image_cleanup' EXIT
+trap 'exit 130' INT TERM
+
+ensure_postgres() {
+  local port i
+  [ -z "$pg_url" ] || return 0
+  pg_container="cat-self-check-pg-$$"
+  echo "  (starting Postgres for the Go server rows: $pg_container)"
+  docker rm -f "$pg_container" >/dev/null 2>&1 || true
+  if ! docker run -d --name "$pg_container" \
+       -e POSTGRES_USER=app -e POSTGRES_PASSWORD=app -e POSTGRES_DB=app \
+       -p 127.0.0.1::5432 postgres:17 >/dev/null; then
+    pg_container=""
+    return 1
+  fi
+  for i in $(seq 1 60); do
+    if docker exec "$pg_container" pg_isready -U app -d app -h 127.0.0.1 >/dev/null 2>&1; then
+      port="$(docker port "$pg_container" 5432/tcp | sed -n '1s/.*://p')"
+      pg_url="postgres://app:app@127.0.0.1:$port/app?sslmode=disable"
+      return 0
+    fi
+    sleep 1
+  done
+  echo "Postgres did not start in time" >&2
+  docker logs "$pg_container" >&2 || true
+  return 1
+}
+
+# --- The checks on one activated copy -------------------------------------------
+
+# The Go server stack's sign-in files: the IAP gate Cloud Run keeps, and the
+# open gate ECS keeps instead (stacks/server/go.manifest leaves the other
+# out).
+go_iap_files="cmd/server/gate_iap.go internal/signin internal/config/config_iap.go internal/web/webtest/gate_iap.go"
+go_open_files="cmd/server/gate_open.go internal/web/webtest/gate_open.go"
+
+# The Go server stack's feature flags, by mode: a new app keeps the flag
+# client and its wiring, a port keeps the no-flags files and its docs instead
+# (stacks/server/go.manifest leaves the other out).
+go_flag_files="internal/flags internal/config/config_flags.go cmd/server/flags.go internal/web/flags.go"
+go_noflag_files="cmd/server/flags_none.go internal/web/flags_none.go docs/port/README.md docs/port/finishing.md"
+
+# probe_signin <work> <label>: build the activated Cloud Run app and run it as
+# a deploy behind IAP does, on the Go rows' Postgres. /up answers a request
+# with no credential, and / refuses it with a 401.
+probe_signin() {
+  local work="$1" label="$2" bin="$1.server" log="$1.probe.log" pid="" port="" i up root
+  if ! (cd "$work" && env -u GOROOT GOTOOLCHAIN="go$(golang_version "$work")" go build -o "$bin" ./cmd/server) > "$log" 2>&1; then
+    err "$label: could not build the server to probe its sign-in"
+    cat "$log"
+    return
+  fi
+  # A clean environment, so nothing from this shell (a dev bypass, a cloud
+  # marker) leaks in, and a folder with no .env.development. PORT 0 asks the
+  # kernel for a free port; the "listening" log line names it.
+  (cd / && exec env -i APP_ENV=production \
+    SESSION_SECRET=self-check-secret-self-check-secret-0000 \
+    DATABASE_URL="$pg_url" \
+    IAP_AUDIENCE=/projects/000000000000/locations/self-check/services/self-check \
+    PORT=0 "$bin") >> "$log" 2>&1 &
+  pid=$!
+  for _ in $(seq 1 100); do
+    port="$(sed -n 's/.*"msg":"listening","addr":"[^"]*:\([0-9][0-9]*\)".*/\1/p' "$log" | head -n 1)"
+    [ -n "$port" ] && break
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.1
+  done
+  if [ -z "$port" ]; then
+    err "$label: the server did not start to have its sign-in probed"
+    cat "$log"
+  else
+    up="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/up" || true)"
+    root="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/" || true)"
+    if [ "$up" != 200 ]; then
+      err "$label: GET /up with no credential answered $up, want 200"
+    fi
+    if [ "$root" != 401 ]; then
+      err "$label: GET / with no credential answered $root, want 401"
+    fi
+  fi
+  kill "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+}
+
+# --- Go results: hygiene, formatting, the image --------------------------------
+
+# is_ci: true when CI is set to anything but empty, 0 or false. In CI a check
+# that would be skipped for a missing tool fails instead.
+is_ci() {
+  case "${CI:-}" in
+    "" | 0 | false) return 1 ;;
+  esac
+  return 0
+}
+
+# The labels of the Go rows that passed their gate (make check, or build and
+# test for lambda go), and of the rows whose image check passed. The full run
+# fails unless every Go row it must have is in them (see the end).
+go_checked=()
+image_checked=()
+
+# check_go_hygiene <work> <type> <mode> <label>: what no Go result may hold,
+# and what each must say, beyond the shape checks every result gets.
+check_go_hygiene() {
+  local work="$1" type="$2" mode="$3" label="$4" found cond path family=server
+  [ "$type" = "lambda" ] && family=lambda
+
+  # No placeholder of any kind: a name in capitals between double
+  # underscores is one that bin/use-stack did not fill in.
+  found="$(cd "$work" && grep -rnE "${result_grep[@]}" '__[A-Z][A-Z0-9]*(_[A-Z0-9]+)+__' . || true)"
+  if [ -n "$found" ]; then
+    err "$label: a placeholder survived activation:"
+    echo "$found"
+  fi
+  # No line marker of any kind (// CRU:X, # CRU:X, <!-- CRU:X -->) is left,
+  # except the doc block markers of the three root docs, which stay so a
+  # later run can find the blocks.
+  found="$(cd "$work" && grep -rnE "${result_grep[@]}" '^[[:space:]]*(//|#|--|<!--)[[:space:]]*/?CRU:[A-Z]+' . |
+    grep -vE '^(\./)?(README|AGENTS|QUICK_START)\.md:[0-9]+:<!-- /?CRU:[A-Z]+ -->$' || true)"
+  if [ -n "$found" ]; then
+    err "$label: a CRU: line marker survived activation:"
+    echo "$found"
+  fi
+  # Every doc block is closed. (check_result fails a block that still holds
+  # the template's text.)
+  for path in README.md AGENTS.md QUICK_START.md; do
+    if ! awk '
+      match($0, /^<!-- CRU:[A-Z]+ -->$/) { if (open != "") bad = 1; open = substr($0, 10, length($0) - 13); next }
+      match($0, /^<!-- \/CRU:[A-Z]+ -->$/) { if (open != substr($0, 11, length($0) - 14)) bad = 1; open = ""; next }
+      END { exit (bad || open != "") }' "$work/$path"; then
+      err "$label: $path has a CRU doc block that is not closed in order"
+    fi
+  done
+
+  # Every path the manifest leaves out for this type or mode is gone.
+  if [ -f "$root/stacks/$family/go.manifest" ]; then
+    while read -r cond path; do
+      if [ "$cond" = "$type" ] || { [ -n "$mode" ] && [ "$cond" = "$mode" ]; }; then
+        if [ -e "$work/${path%/}" ]; then
+          err "$label: $path is left out for $cond by the manifest, but it is in the result"
+        fi
+      fi
+    done < <(awk '$1 == "leave-out" { print $2, $3 }' "$root/stacks/$family/go.manifest")
+  fi
+  # ECS has no sign-in: no file or folder named for IAP or sign-in.
+  if [ "$type" = "ecs" ]; then
+    found="$(cd "$work" && find . \( -iname '*iap*' -o -iname '*signin*' \) -print | LC_ALL=C sort)"
+    if [ -n "$found" ]; then
+      err "$label: an ECS result holds sign-in files:"
+      echo "$found"
+    fi
+  fi
+  # A port has no flag client: no file or folder named for it but the
+  # no-flags stand-ins.
+  if [ "$mode" = "port" ]; then
+    found="$(cd "$work" && find . -name '*flags*' ! -name '*flags_none*' -print | LC_ALL=C sort)"
+    if [ -n "$found" ]; then
+      err "$label: a port holds flag client files:"
+      echo "$found"
+    fi
+  fi
+
+  # The CI job is lint-and-build, the required check's name, and the
+  # pipeline builds the chosen type.
+  find_yaml_python
+  if ! "$yaml_python" - "$work/.github/workflows/ci.yml" <<'PY'; then
+import sys, yaml
+jobs = yaml.safe_load(open(sys.argv[1]))["jobs"]
+job = jobs.get("lint-and-build")
+sys.exit(0 if job is not None and job.get("name", "lint-and-build") == "lint-and-build" else 1)
+PY
+    err "$label: ci.yml has no job named lint-and-build (the required check)"
+  fi
+  if ! "$yaml_python" - "$work/.github/workflows/pipeline-v2.yml" "$type" <<'PY'; then
+import sys, yaml
+jobs = yaml.safe_load(open(sys.argv[1]))["jobs"]
+types = [j["with"]["type"] for j in jobs.values() if isinstance(j.get("with"), dict) and "type" in j["with"]]
+sys.exit(0 if types == [sys.argv[2]] else 1)
+PY
+    err "$label: pipeline-v2.yml does not pass exactly 'type: $type' to the build"
+  fi
+}
+
+# lint_bin: the golangci-lint the stacks pin, built from the Go server
+# stack's tools/go.mod (the same version as every Go .tool-versions; the
+# template's CI diffs them, and the stack's opstest pins tools/go.mod). It
+# formats the Go Lambda result, which has no tools module of its own.
+lint_bin_path=""
+lint_bin() {
+  local dir="$base/lint-tools"
+  [ -z "$lint_bin_path" ] || { echo "$lint_bin_path"; return 0; }
+  rm -rf "$dir"
+  mkdir -p "$dir"
+  tar -xf "$snapshot" -C "$dir" stacks/server/go/tools stacks/server/go/.tool-versions || return 1
+  # Downloads and build output go to the log, never into the path.
+  lint_bin_path="$(cd "$dir/stacks/server/go/tools" &&
+    env -u GOROOT GOTOOLCHAIN="go$(golang_version ..)" go tool -n golangci-lint 2>> "$dir.log")" || return 1
+  echo "$lint_bin_path"
+}
+
+# check_format <work> <type> <label>: after the module name fill-in, gofmt
+# and the stack's import formatter (golangci-lint fmt: goimports with the
+# module as its local prefix, and gofumpt on Lambda) change nothing.
+#
+# Only each tool's own result counts: its stdout (the files or the diff) and
+# its exit status. The formatter is built first, so on a cold cache its
+# downloads and build output (stderr) go to <work>.format.log and are never
+# read as a change.
+check_format() {
+  local work="$1" type="$2" label="$3" log="$1.format.log" goroot out bin want rc
+  : > "$log"
+  goroot="$(go_pinned "$work" env GOROOT 2>> "$log")" || {
+    err "$label: could not find the pinned Go"
+    tail -n 20 "$log"
+    return
+  }
+  rc=0
+  out="$("$goroot/bin/gofmt" -l "$work" 2>> "$log")" || rc=$?
+  if [ -n "$out" ] || [ "$rc" != 0 ]; then
+    err "$label: gofmt -l lists files after the module name fill-in (exit $rc):"
+    if [ -n "$out" ]; then echo "$out"; else tail -n 20 "$log"; fi
+  fi
+  if ! grep -qE '^[[:space:]]+- (goimports|gofumpt)' "$work/.golangci.yml" 2>/dev/null; then
+    return
+  fi
+  if [ -f "$work/tools/go.mod" ]; then
+    # The result's own pinned golangci-lint (go tool -n builds it and prints
+    # where it is).
+    if ! bin="$(cd "$work" && env -u GOROOT GOTOOLCHAIN="go$(golang_version .)" \
+         go tool -modfile=tools/go.mod -n golangci-lint 2>> "$log")" || [ -z "$bin" ]; then
+      err "$label: could not build golangci-lint to check the import formatter"
+      tail -n 20 "$log"
+      return
+    fi
+  else
+    if ! bin="$(lint_bin)" || [ -z "$bin" ]; then
+      err "$label: could not build golangci-lint to check the import formatter"
+      tail -n 20 "$base/lint-tools.log" 2>/dev/null || true
+      return
+    fi
+    want="$(awk '$1 == "golangci-lint" { print $2 }' "$work/.tool-versions")"
+    if ! "$bin" version 2>&1 | grep -q "version $want "; then
+      err "$label: the golangci-lint built from tools/go.mod is not $want, the version .tool-versions pins"
+      return
+    fi
+  fi
+  rc=0
+  out="$(cd "$work" && "$bin" fmt --diff 2>> "$log")" || rc=$?
+  if [ -n "$out" ] || [ "$rc" != 0 ]; then
+    err "$label: the import formatter (golangci-lint fmt) would change files after the module name fill-in (exit $rc):"
+    if [ -n "$out" ]; then echo "$out"; else tail -n 20 "$log"; fi
+  fi
+}
+
+# image_up <container> <path>: the HTTP status the container's published
+# port 8080 answers for GET <path> on 127.0.0.1, waiting up to 30 seconds for
+# it to listen. Empty when it never answered.
+image_up() {
+  local c="$1" path="$2" port="" code="" deadline=$((SECONDS + 30))
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    [ "$(docker inspect -f '{{.State.Running}}' "$c" 2>/dev/null)" = true ] || break
+    port="$(docker port "$c" 8080/tcp 2>/dev/null | sed -n '1s/.*://p')"
+    if [ -n "$port" ]; then
+      code="$(curl -s -o /dev/null -m 5 -w '%{http_code}' "http://127.0.0.1:$port$path" || true)"
+      [ "$code" = 000 ] && code=""
+      [ -n "$code" ] && break
+    fi
+    sleep 0.5
+  done
+  echo "$code"
+}
+
+# image_stop <container> <label> <role>: send SIGTERM and require exit 0
+# within 20 seconds.
+image_stop() {
+  local c="$1" label="$2" role="$3" code
+  docker kill -s TERM "$c" >/dev/null 2>&1 || true
+  code="$(timeout 20 docker wait "$c" 2>/dev/null || true)"
+  if [ "$code" != 0 ]; then
+    err "$label: image: the $role role did not stop cleanly on SIGTERM (exit '${code:-still running}', want 0)"
+    docker logs "$c" 2>&1 | tail -n 20
+  fi
+  docker rm -f "$c" >/dev/null 2>&1 || true
+}
+
+# image_check <work> <type> <label>: build the activated server app's image
+# with its own build.sh and run it the way the platform does: the web role
+# (CMD), the worker and the migrations job, from the same image, on a
+# throwaway Postgres of its own.
+image_check() {
+  local work="$1" type="$2" label="$3"
+  local p="$img_prefix-$type" log="$1.image.log" tag want got bin url out code i
+  local secret=self-check-secret-self-check-secret-0000
+  if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
+    if is_ci; then
+      err "$label: image: no docker, and CI needs the image check"
+    else
+      echo "  ($label image check skipped: no docker)"
+      image_checked+=("$label")
+    fi
+    return
+  fi
+  local before="$fail"
+  fail=0
+  tag="$p:check"
+  : > "$log"
+
+  # The Dockerfile: the four lines are its last four instructions (comments
+  # and blank lines aside), exactly, and there is no ENTRYPOINT (an ECS
+  # command replaces only CMD).
+  # shellcheck disable=SC2016 # the lines hold ${...} on purpose
+  want="$(printf '%s\n' 'ARG GIT_SHA=""' 'ENV GIT_SHA=${GIT_SHA}' 'ARG VERSION="dev"' 'ENV DD_VERSION=${VERSION}')"
+  got="$(grep -v -e '^$' -e '^#' "$work/Dockerfile" | tail -n 4)"
+  if [ "$got" != "$want" ]; then
+    err "$label: image: the Dockerfile does not end with the four ARG/ENV lines; its last four are:"
+    echo "$got"
+  fi
+  if grep -qiE '^[[:space:]]*ENTRYPOINT[[:space:]]' "$work/Dockerfile"; then
+    err "$label: image: the Dockerfile has an ENTRYPOINT; use CMD only"
+  fi
+
+  if ! (cd "$work" && DOCKER_ARGS="--load --tag $tag" ./build.sh) >> "$log" 2>&1; then
+    err "$label: image: ./build.sh failed"
+    tail -n 40 "$log"
+    image_cleanup
+    [ "$before" = 0 ] || fail=1
+    return
+  fi
+
+  got="$(docker image inspect -f '{{.Config.User}}' "$tag")"
+  case "${got%%:*}" in
+    "" | root | 0) err "$label: image: runs as root (User is '${got}'); want a non-root user" ;;
+  esac
+  got="$(docker image inspect -f '{{json .Config.Entrypoint}}' "$tag")"
+  if [ "$got" != null ] && [ "$got" != "[]" ]; then
+    err "$label: image: ENTRYPOINT is $got; want none"
+  fi
+  got="$(docker image inspect -f '{{json .Config.Cmd}}' "$tag")"
+  if [ "$got" != '["/server"]' ]; then
+    err "$label: image: CMD is $got; want [\"/server\"]"
+  fi
+
+  # The binary: static, and no known vulnerability in what it holds.
+  bin="$work.image-server"
+  rm -f "$bin"
+  if docker create --name "$p-copy" "$tag" >/dev/null 2>> "$log" &&
+     docker cp "$p-copy:/server" "$bin" >/dev/null 2>> "$log"; then
+    if ! go_pinned "$work" version -m "$bin" | grep -q 'CGO_ENABLED=0'; then
+      err "$label: image: /server is not a static (CGO_ENABLED=0) build"
+    fi
+    if ! out="$(go_pinned "$work" tool -modfile=tools/go.mod govulncheck -mode=binary "$bin" 2>&1)"; then
+      err "$label: image: govulncheck -mode=binary found a problem in /server:"
+      echo "$out"
+    fi
+  else
+    err "$label: image: could not copy /server out of the image"
+    tail -n 5 "$log"
+  fi
+  docker rm -f "$p-copy" >/dev/null 2>&1 || true
+
+  # A Postgres of its own, on a network of its own, so the database can be
+  # cut off from the running app.
+  url="postgres://app:app@$p-pg:5432/app?sslmode=disable"
+  if ! docker network create "$p-net" >/dev/null 2>> "$log" ||
+     ! docker run -d --name "$p-pg" --network "$p-net" \
+       -e POSTGRES_USER=app -e POSTGRES_PASSWORD=app -e POSTGRES_DB=app postgres:17 >/dev/null 2>> "$log"; then
+    err "$label: image: could not start Postgres for the image"
+    tail -n 5 "$log"
+    image_cleanup
+    [ "$before" = 0 ] || fail=1
+    return
+  fi
+  for i in $(seq 1 60); do
+    docker exec "$p-pg" pg_isready -U app -d app -h 127.0.0.1 >/dev/null 2>&1 && break
+    [ "$i" = 60 ] && err "$label: image: Postgres did not start in time"
+    sleep 1
+  done
+
+  # The migrations job: `/server migrate` applies every migration to the
+  # empty database and exits 0.
+  if out="$(docker run --rm --name "$p-migrate" --network "$p-net" \
+       -e SESSION_SECRET="$secret" -e DATABASE_URL="$url" "$tag" /server migrate 2>&1)"; then
+    if ! grep -qE '"msg":"migrate done","applied":[1-9]' <<< "$out"; then
+      err "$label: image: server migrate applied nothing to an empty database:"
+      echo "$out"
+    fi
+  else
+    err "$label: image: server migrate failed:"
+    echo "$out"
+  fi
+
+  # The worker: `/server worker` answers its /up, and stops on SIGTERM.
+  docker run -d --name "$p-worker" --network "$p-net" -p 127.0.0.1::8080 \
+    -e SESSION_SECRET="$secret" -e DATABASE_URL="$url" "$tag" /server worker >/dev/null 2>> "$log"
+  code="$(image_up "$p-worker" /up)"
+  if [ "$code" != 200 ]; then
+    err "$label: image: the worker's GET /up answered '${code:-nothing}', want 200"
+    docker logs "$p-worker" 2>&1 | tail -n 20
+  fi
+  image_stop "$p-worker" "$label" worker
+
+  # The web role, as the image's CMD. Cloud Run's gate needs an IAP audience
+  # and refuses a request with no credential.
+  local iap=()
+  [ "$type" = "cloudrun" ] && iap=(-e IAP_AUDIENCE=/projects/000000000000/locations/self-check/services/self-check)
+  docker run -d --name "$p-serve" --network "$p-net" -p 127.0.0.1::8080 \
+    -e SESSION_SECRET="$secret" -e DATABASE_URL="$url" ${iap[@]+"${iap[@]}"} "$tag" >/dev/null 2>> "$log"
+  code="$(image_up "$p-serve" /up)"
+  if [ "$code" != 200 ]; then
+    err "$label: image: GET /up answered '${code:-nothing}', want 200"
+    docker logs "$p-serve" 2>&1 | tail -n 20
+  else
+    if [ "$type" = "cloudrun" ]; then
+      code="$(image_up "$p-serve" /)"
+      if [ "$code" != 401 ]; then
+        err "$label: image: GET / with no credential answered '${code:-nothing}', want 401"
+      fi
+    fi
+    # Liveness never touches the database: cut it off, prove it is gone,
+    # and /up still answers 200.
+    docker network disconnect "$p-net" "$p-pg" >/dev/null 2>> "$log" || true
+    if timeout 60 docker run --rm --name "$p-nodb" --network "$p-net" postgres:17 \
+         pg_isready -h "$p-pg" -p 5432 -U app -d app -t 5 >> "$log" 2>&1; then
+      err "$label: image: the database was still reachable after it was cut off"
+    fi
+    code="$(image_up "$p-serve" /up)"
+    if [ "$code" != 200 ]; then
+      err "$label: image: GET /up with the database cut off answered '${code:-nothing}', want 200"
+      docker logs "$p-serve" 2>&1 | tail -n 20
+    fi
+  fi
+  image_stop "$p-serve" "$label" web
+
+  image_cleanup
+  rm -f "$bin"
+  if [ "$fail" = 0 ]; then
+    image_checked+=("$label")
+  fi
+  [ "$before" = 0 ] || fail=1
+}
+
+# docs_mentions <file>...: what the Go server app's docs name, one per line,
+# as "make<TAB><file><TAB><target>" for a `make <target>` and
+# "path<TAB><file><TAB><path>" for a repo path in backticks (one with a slash
+# in it). In AGENTS.md, README.md and QUICK_START.md only the text that
+# bin/use-stack filled in (the CRU blocks) counts; the rest is the template's
+# own and is the same for every stack. Inline code may wrap across lines, so
+# each paragraph is read as one; in a fenced block, a line that starts with
+# `make` counts.
+docs_mentions() {
+  awk '
+    function flush(   rest, tok, t) {
+      rest = para
+      para = ""
+      while (match(rest, /`[^`]+`/)) {
+        tok = substr(rest, RSTART + 1, RLENGTH - 2)
+        rest = substr(rest, RSTART + RLENGTH)
+        if (tok ~ /^make [a-z][a-z0-9-]*/) {
+          t = tok
+          sub(/^make /, "", t)
+          sub(/[^a-z0-9-].*$/, "", t)
+          print "make\t" cur "\t" t
+        } else if (tok ~ /^[A-Za-z0-9_.][A-Za-z0-9_.\/-]*$/ && tok ~ /\//) {
+          print "path\t" cur "\t" tok
+        }
+      }
+    }
+    FNR == 1 {
+      flush()
+      cur = FILENAME
+      root = (FILENAME ~ /^(AGENTS|README|QUICK_START)\.md$/)
+      inblock = 0
+      fence = 0
+    }
+    root && /^<!-- CRU:[A-Z_]+ -->$/ { flush(); inblock = 1; next }
+    root && /^<!-- \/CRU:[A-Z_]+ -->$/ { flush(); inblock = 0; next }
+    root && !inblock { next }
+    /^[ \t]*```/ { flush(); fence = !fence; next }
+    fence {
+      if (match($0, /^[ \t]*make [a-z][a-z0-9-]*/)) {
+        t = substr($0, RSTART, RLENGTH)
+        sub(/^[ \t]*make /, "", t)
+        print "make\t" FILENAME "\t" t
+      }
+      next
+    }
+    /^[ \t]*$/ { flush(); next }
+    { para = para " " $0 }
+    END { flush() }
+  ' "$@"
+}
+
+# check_go_docs <work> <label> <type> <mode>: the Go server app's docs name
+# only real things. Every `make <target>` is a target of its Makefile, and
+# every repo path in backticks exists, apart from a few the docs name on
+# purpose: what bin/use-stack removed (itself, stacks/), what a check writes
+# (tmp/), module paths (github.com/...), a date such as 1/5/26, and what the
+# manifest leaves out for this type or mode (the docs say which runtime or
+# mode has it). It reads the CRU blocks and docs/*.md, docs/*/*.md, so a
+# port's docs/port too.
+check_go_docs() {
+  local work="$1" label="$2" type="$3" mode="$4" targets gone kind file name p g skip
+  targets=" $(sed -n 's/^\([a-z][a-z0-9-]*\):.*/\1/p' "$work/Makefile" | tr '\n' ' ') "
+  gone="$(sed 's/#.*//' "$root/stacks/server/go.manifest" |
+    awk -v t="$type" -v m="$mode" '$1 == "leave-out" && ($2 == t || $2 == m) { sub(/\/$/, "", $3); print $3 }')"
+  # shellcheck disable=SC2046 # the doc file names below hold no spaces
+  while IFS="$(printf '\t')" read -r kind file name; do
+    case "$kind" in
+      make)
+        case "$targets" in
+          *" $name "*) ;;
+          *) err "$label: $file names \`make $name\`, but the Makefile has no $name target" ;;
+        esac
+        ;;
+      path)
+        p="${name#./}"
+        p="${p%/}"
+        case "$p" in */*) ;; *) continue ;; esac # a file at the root, such as ./server
+        case "$p" in *[A-Za-z]*) ;; *) continue ;; esac # no letter: a date such as 1/5/26
+        case "$p" in
+          bin/use-stack | bin/self-check | stacks | stacks/* | tmp | tmp/*) continue ;;
+        esac
+        case "${p%%/*}" in
+          .*) ;;
+          *.*) continue ;; # a module path, such as github.com/owner/repo
+        esac
+        skip=0
+        for g in $gone; do
+          case "$p" in "$g" | "$g"/*) skip=1 ;; esac
+        done
+        [ "$skip" = 1 ] && continue
+        if [ ! -e "$work/$p" ]; then
+          err "$label: $file names \`$name\`, which is not in the app"
+        fi
+        ;;
+    esac
+  done < <(cd "$work" && docs_mentions AGENTS.md README.md QUICK_START.md \
+             $(find docs -maxdepth 2 -name '*.md' 2>/dev/null | LC_ALL=C sort))
+}
+
+# check_result <work> <type> <language> <mode> [<label>]: every assertion on a
+# copy that bin/use-stack activated. <mode> is new or port for a stack with
+# modes, empty for one without.
+check_result() {
+  local work="$1" type="$2" lang="$3" mode="$4" label="${5:-$2/$3}"
+  local f gover gm line
+
+  for f in Dockerfile build.sh .tool-versions \
+           .github/workflows/pipeline-v2.yml \
+           .github/workflows/ci.yml \
+           .github/dependabot.yml; do
+    if [ ! -e "$work/$f" ]; then
+      err "$label: missing $f"
+    fi
+  done
+
+  if [ -d "$work/stacks" ]; then
+    err "$label: stacks/ survived activation"
+  fi
+  for f in bin/use-stack bin/self-check; do
+    if [ -e "$work/$f" ]; then
+      err "$label: $f survived activation"
+    fi
+  done
+  if ! grep -q "type: $type" "$work/.github/workflows/pipeline-v2.yml"; then
+    err "$label: pipeline-v2.yml does not say 'type: $type'"
+  fi
+  if grep -l 'No stack is activated yet' "$work"/README.md "$work"/AGENTS.md "$work"/QUICK_START.md; then
+    err "$label: a doc block was not filled in"
+  fi
+  if grep -q 'CRU-TEMPLATE-GUARD' "$work/.github/workflows/pipeline-v2.yml"; then
+    err "$label: the template guard survived activation"
+  fi
+  if grep -rq "${result_grep[@]}" '__CRU_' "$work"; then
+    err "$label: unsubstituted __CRU_* placeholder"
+    grep -rn "${result_grep[@]}" '__CRU_' "$work" || true
+  fi
+  find_yaml_python
+  if ! "$yaml_python" -c "import yaml,sys; [yaml.safe_load(open(f)) for f in sys.argv[1:]]" \
+       "$work/.github/workflows/pipeline-v2.yml" \
+       "$work/.github/workflows/ci.yml" \
+       "$work/.github/dependabot.yml"; then
+    err "$label: generated YAML does not parse"
+  fi
+
+  # The mode: in .cru-mode and in the line right under AGENTS.md's title, or
+  # in neither for a stack without modes.
+  if [ -n "$mode" ]; then
+    if [ "$(cat "$work/.cru-mode" 2>/dev/null)" != "$mode" ]; then
+      err "$label: .cru-mode should say '$mode'"
+    fi
+    line="$(sed -n 3p "$work/AGENTS.md")"
+    case "$line" in
+      "**This repo is "*"(\`.cru-mode\` says \`$mode\`)"*) ;;
+      *) err "$label: line 3 of AGENTS.md should name the mode '$mode', it is: $line" ;;
+    esac
+  else
+    if [ -e "$work/.cru-mode" ]; then
+      err "$label: this stack has no modes, but .cru-mode was written"
+    fi
+    if grep -q '`.cru-mode` says' "$work/AGENTS.md"; then
+      err "$label: this stack has no modes, but AGENTS.md names one"
+    fi
+  fi
+
+  if [ "$lang" = "go" ]; then
+    # .tool-versions is the one Go version source: every go.mod's go line
+    # says the same version, no go.mod has a toolchain line, and the
+    # Dockerfile's fallback agrees.
+    gover="$(golang_version "$work")"
+    if [ -z "$gover" ]; then
+      err "$label: .tool-versions has no golang line"
+    fi
+    while IFS= read -r gm; do
+      line="$(awk '$1 == "go" { print $2; exit }' "$gm")"
+      if [ "$line" != "$gover" ]; then
+        err "$label: ${gm#"$work"/} says go $line, but .tool-versions says golang $gover"
+      fi
+      if grep -q '^toolchain' "$gm"; then
+        err "$label: ${gm#"$work"/} has a toolchain line; .tool-versions is the one Go version source"
+      fi
+    done < <(find "$work" -name go.mod -not -path '*/node_modules/*' | LC_ALL=C sort)
+    line="$(sed -n 's/^ARG GO_VERSION=//p' "$work/Dockerfile")"
+    if [ -n "$line" ] && [ "$line" != "$gover" ]; then
+      err "$label: the Dockerfile's GO_VERSION default is $line, but .tool-versions says golang $gover"
+    fi
+
+    # Dependabot covers tools/go.mod exactly when there is one.
+    if [ -f "$work/tools/go.mod" ]; then
+      if ! grep -q 'directory: "/tools"' "$work/.github/dependabot.yml"; then
+        err "$label: tools/go.mod exists, but dependabot.yml has no entry for /tools"
+      fi
+    elif grep -q 'directory: "/tools"' "$work/.github/dependabot.yml"; then
+      err "$label: dependabot.yml has an entry for /tools, but there is no tools/go.mod"
+    fi
+
+    check_go_hygiene "$work" "$type" "$mode" "$label"
+    check_format "$work" "$type" "$label"
+  fi
+
+  # The Go server stack's sign-in is a file pair: Cloud Run keeps the IAP
+  # gate and the IAP library, ECS keeps the open gate, says out loud that the
+  # app has no sign-in, and holds no trace of the IAP library (the cru-iap
+  # grep at the end).
+  if [ "$lang" = "go" ] && [ "$type" != "lambda" ]; then
+    local keep drop
+    if [ "$type" = "cloudrun" ]; then
+      keep="$go_iap_files" drop="$go_open_files"
+      if ! grep -q '^[[:space:]]*github.com/CruGlobal/cru-iap ' "$work/go.mod"; then
+        err "$label: go.mod does not require cru-iap"
+      fi
+      if grep -q 'has no sign-in' "$work/AGENTS.md" "$work.log"; then
+        err "$label: a Cloud Run app was told it has no sign-in"
+      fi
+    else
+      keep="$go_open_files" drop="$go_iap_files"
+      if ! grep -q 'this app has no sign-in' "$work.log"; then
+        err "$label: bin/use-stack did not warn that the ECS app has no sign-in"
+      fi
+      if ! grep -q 'This app has no sign-in' "$work/AGENTS.md"; then
+        err "$label: AGENTS.md does not say the ECS app has no sign-in"
+      fi
+    fi
+    for f in $keep; do
+      if [ ! -e "$work/$f" ]; then
+        err "$label: $f should be in the result"
+      fi
+    done
+    for f in $drop; do
+      if [ -e "$work/$f" ]; then
+        err "$label: $f should have been left out"
+      fi
+    done
+    check_go_docs "$work" "$label" "$type" "$mode"
+  fi
+
+  # The Go server stack's mode: a new app has the flag client and a lint rule
+  # that keeps it in internal/flags; a port holds no flag client file and no
+  # flag import, and its lint rule refuses both.
+  if [ "$lang" = "go" ] && [ "$type" != "lambda" ] && [ -n "$mode" ]; then
+    local keep_flags drop_flags imports
+    # An import line of the client or of internal/flags in any Go file, and
+    # the client in either module file.
+    imports="$(
+      grep -rlE '^[[:space:]]*(import[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*[[:space:]]+)?"(github\.com/CruGlobal/cru-flags|[^"]*/internal/flags)(/[^"]*)?"$' \
+        "$work" --include='*.go' || true
+      grep -l 'github.com/CruGlobal/cru-flags' "$work/go.mod" "$work/go.sum" 2>/dev/null || true
+    )"
+    if [ "$mode" = "new" ]; then
+      keep_flags="$go_flag_files" drop_flags="$go_noflag_files"
+      if ! grep -q '^[[:space:]]*github.com/CruGlobal/cru-flags ' "$work/go.mod"; then
+        err "$label: a new app's go.mod does not require cru-flags"
+      fi
+      if ! grep -q '^        flag-client:$' "$work/.golangci.yml" ||
+         grep -q 'no-flags-in-a-port' "$work/.golangci.yml"; then
+        err "$label: a new app's .golangci.yml should keep the flag-client rule only"
+      fi
+      if ! grep -q 'Feature flags are wired in' "$work/AGENTS.md"; then
+        err "$label: AGENTS.md does not tell a new app how to add a flag"
+      fi
+    else
+      keep_flags="$go_noflag_files" drop_flags="$go_flag_files"
+      if [ -n "$imports" ]; then
+        err "$label: a port holds the flag client:"
+        echo "$imports"
+      fi
+      if ! grep -q '^        no-flags-in-a-port:$' "$work/.golangci.yml" ||
+         grep -q 'flag-client:' "$work/.golangci.yml"; then
+        err "$label: a port's .golangci.yml should keep the no-flags-in-a-port rule only"
+      fi
+      if ! grep -q 'Port rules' "$work/AGENTS.md" || ! grep -q 'This repo is a port, so the flag rules in this section' "$work/AGENTS.md"; then
+        err "$label: AGENTS.md lacks the port rules"
+      fi
+    fi
+    for f in $keep_flags; do
+      if [ ! -e "$work/$f" ]; then
+        err "$label: $f should be in the result"
+      fi
+    done
+    for f in $drop_flags; do
+      if [ -e "$work/$f" ]; then
+        err "$label: $f should have been left out"
+      fi
+    done
+  fi
+
+  # Activation rewrites server code (the IAP gate, the Go module path), so
+  # prove each activated server app, and the Go Lambda app, builds and passes
+  # its own tests.
+  local tests_ok=0
+  if [ "$type" != "lambda" ] || [ "$lang" = "go" ]; then
+    if [ "$lang" = "go" ] && [ "$type" != "lambda" ] && ! ensure_postgres; then
+      err "$label: could not start Postgres for make check (is Docker running?)"
+      return
+    fi
+    # set -e does not apply inside an "if" condition, so every step below
+    # exits on its own failure.
+    if ! (
+      cd "$work" || exit 1
+      case "$lang" in
+        nodejs) npm ci && npm run build && npm test ;;
+        python)
+          python3 -m venv "$work.venv" &&
+            "$work.venv/bin/pip" install --quiet -r requirements.txt pytest &&
+            "$work.venv/bin/python" -m pytest -q
+          ;;
+        ruby)
+          export BUNDLE_PATH="$work.bundle"
+          bundle install --quiet && bundle exec rake test
+          ;;
+        go)
+          tags=""
+          if [ "$type" = "lambda" ]; then tags="-tags lambda.norpc"; fi
+          go_pinned . mod tidy -diff || exit 1
+          if [ -f tools/go.mod ]; then
+            (cd tools && env -u GOROOT GOTOOLCHAIN="go$(golang_version ..)" go mod tidy -diff) || exit 1
+          fi
+          goroot="$(go_pinned . env GOROOT)" || exit 1
+          check="$("$goroot/bin/gofmt" -l .)" || exit 1
+          if [ -n "$check" ]; then
+            echo "gofmt -l lists files that need formatting:"
+            echo "$check"
+            exit 1
+          fi
+          if [ "$type" = "lambda" ]; then
+            # shellcheck disable=SC2086 # $tags is empty or two words
+            go_pinned . build $tags ./... || exit 1
+            # shellcheck disable=SC2086
+            go_pinned . test $tags ./...
+          else
+            # The server stack's one gate, as its CI runs it: CI set, so a
+            # database test fails rather than skips without Postgres.
+            CI=1 TEST_DATABASE_URL="$pg_url" \
+              env -u GOROOT GOTOOLCHAIN="go$(golang_version .)" make check || exit 1
+            # make check's own last line is the proof (see its Makefile):
+            # "make check: all steps passed (<duration>)".
+            case "$(tail -n 1 "$work.test.log")" in
+              "make check: all steps passed ("*")") ;;
+              *) false ;;
+            esac || {
+              echo "make check did not end with its all-steps-passed line"
+              exit 1
+            }
+          fi
+          ;;
+      esac
+    ) > "$work.test.log" 2>&1; then
+      err "$label: the activated app does not build or pass its tests"
+      cat "$work.test.log"
+    else
+      tests_ok=1
+      if [ "$lang" = "go" ]; then go_checked+=("$label"); fi
+    fi
+  fi
+  if [ "$lang" = "go" ] && [ "$type" = "cloudrun" ] && [ "$tests_ok" = 1 ]; then
+    probe_signin "$work" "$label"
+  fi
+  if grep -rnE "${result_grep[@]}" '^[[:space:]]*(//|#) /?CRU:(IAP|ECS)' "$work"; then
+    err "$label: a CRU:IAP / CRU:ECS marker survived activation"
+  fi
+  if grep -rnE "${result_grep[@]}" '^[[:space:]]*(//|#) /?CRU:(NEW|PORT)$' "$work"; then
+    err "$label: a CRU:NEW / CRU:PORT marker survived activation"
+  fi
+  # ECS has no IAP in front: no gate, no dependency, no dev bypass.
+  if [ "$type" = "ecs" ] && grep -rniE "${result_grep[@]}" 'cru[-_]?iap' "$work"; then
+    err "$label: the IAP gate survived activation"
+  fi
+}
+
+# The mode bin/use-stack should pick: a stack with a "modes" line in its
+# manifest is a new app unless --port was given; a stack without has none.
+expected_mode() {
+  local type="$1" lang="$2" flag="${3:-}" family="server"
+  [ "$type" = "lambda" ] && family="lambda"
+  if grep -qE '^[[:space:]]*modes[[:space:]]' "$root/stacks/$family/$lang.manifest" 2>/dev/null; then
+    if [ "$flag" = "--port" ]; then echo port; else echo new; fi
+  fi
+}
+
+# The refusal check: bin/use-stack must fail and leave the copy untouched.
+expect_refusal() {
+  local work="$1" label="$2"
+  shift 2
+  if (cd "$work" && bin/use-stack "$@") > "$work.log" 2>&1 < /dev/null; then
+    err "$label: bin/use-stack should have refused this"
+    return
+  fi
+  if [ ! -d "$work/stacks" ] || [ -e "$work/Dockerfile" ] || [ -e "$work/.cru-mode" ]; then
+    err "$label: the refusal changed the repo"
+    return
+  fi
+  echo "✓ $label refused"
+}
+
+# --- Rows -------------------------------------------------------------------------
+
+run_combo() {
+  local type="$1" lang="$2" flag="${3:-}" work before
+  work="$base/$type-$lang${flag:+-${flag#--}}"
+  fresh_copy "$work"
+
+  # Lambda is Go or Node only: the script must refuse Ruby and Python there
+  # and leave the repo untouched.
+  if [ "$type" = "lambda" ] && { [ "$lang" = "ruby" ] || [ "$lang" = "python" ]; }; then
+    expect_refusal "$work" "$type/$lang" "$type" "$lang" ${flag:+"$flag"}
+    return
+  fi
+  if [ "$flag" = "--port" ] && [ -z "$(expected_mode "$type" "$lang" --port)" ]; then
+    expect_refusal "$work" "$type/$lang $flag" "$type" "$lang" "$flag"
+    return
+  fi
+
+  if ! (cd "$work" && bin/use-stack "$type" "$lang" ${flag:+"$flag"}) > "$work.log" 2>&1 < /dev/null; then
+    err "$type/$lang${flag:+ $flag}: bin/use-stack failed"
+    cat "$work.log"
+    return
+  fi
+  before="$fail"
+  fail=0
+  check_result "$work" "$type" "$lang" "$(expected_mode "$type" "$lang" "$flag")" "$type/$lang${flag:+ $flag}"
+  # The image, on the Go server rows that make a new app.
+  if [ "$lang" = "go" ] && [ "$type" != "lambda" ] && [ -z "$flag" ]; then
+    image_check "$work" "$type" "$type/$lang"
+  fi
+  if [ "$fail" = 0 ]; then echo "✓ $type/$lang${flag:+ $flag}"; fi
+  [ "$before" = 0 ] || fail=1
+}
+
+# The fixture: a copy of the Go server stack with a few more files, to prove
+# what the real stack does not use yet.
+#
+#   - internal/selfcheckfixture/fixture.go and tools/go.mod hold the module
+#     placeholder, in imports and in columns gofmt aligns.
+#   - tools/go.mod also needs a Dependabot entry for /tools.
+#   - cru-fixture/ holds one file per manifest condition.
+fixture_prepare() {
+  local work="$1" stack="$1/stacks/server/go" gover gofmt_bin
+  gover="$(golang_version "$stack")"
+
+  mkdir -p "$stack/internal/selfcheckfixture" "$stack/tools" "$stack/cru-fixture/gone-in-port"
+  cat > "$stack/internal/selfcheckfixture/fixture.go" <<'EOF'
+// Package selfcheckfixture is added by bin/self-check and never ships. It
+// proves that filling in the module name keeps gofmt and the import groups
+// clean.
+package selfcheckfixture
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"__CRU_GO_MODULE__/internal/db"
+)
+
+// The module path in columns gofmt aligns, so a longer or shorter name moves
+// them.
+const (
+	Module = "__CRU_GO_MODULE__" // the module
+	DB = "__CRU_GO_MODULE__/internal/db" // the database helper
+	N = 1 // short
+)
+
+// Open uses both imports, so the package builds and vets.
+func Open(ctx context.Context) (*pgxpool.Pool, error) {
+	pool, err := db.Open(ctx, db.Settings{})
+	if err != nil {
+		return nil, fmt.Errorf("open: %w", err)
+	}
+	return pool, nil
+}
+EOF
+  # Format it with the placeholder in, as a stack's own Go files are.
+  gofmt_bin="$(go_pinned "$stack" env GOROOT)/bin/gofmt"
+  "$gofmt_bin" -w "$stack/internal/selfcheckfixture/fixture.go"
+
+  # The real stack has its own tools/go.mod; write one only when it does not.
+  if [ ! -f "$stack/tools/go.mod" ]; then
+    printf 'module __CRU_GO_MODULE__/tools\n\ngo %s\n' "$gover" > "$stack/tools/go.mod"
+  fi
+
+  for f in gone-on-ecs.txt gone-on-cloudrun.txt gone-in-new.txt kept.txt gone-in-port/a.txt; do
+    echo "self-check fixture" > "$stack/cru-fixture/$f"
+  done
+  cat > "$stack/cru-fixture/mode-lines.txt" <<'EOF'
+both modes
+# CRU:NEW
+new app only
+# /CRU:NEW
+  // CRU:PORT
+port only
+  // /CRU:PORT
+both modes again
+EOF
+  cat >> "$work/stacks/server/go.manifest" <<'EOF'
+
+# Added by bin/self-check's fixture.
+leave-out ecs      cru-fixture/gone-on-ecs.txt
+leave-out cloudrun cru-fixture/gone-on-cloudrun.txt
+leave-out new      cru-fixture/gone-in-new.txt
+leave-out port     cru-fixture/gone-in-port/
+EOF
+}
+
+# fixture_expect <work> <label> <path> <present|absent>
+fixture_expect() {
+  if [ "$4" = "present" ] && [ ! -e "$1/$3" ]; then
+    err "$2: $3 should be in the result"
+  elif [ "$4" = "absent" ] && [ -e "$1/$3" ]; then
+    err "$2: $3 should have been left out"
+  fi
+}
+
+# fixture_check <work> <label> <type> <mode> <module>
+fixture_check() {
+  local work="$1" label="$2" type="$3" mode="$4" module="$5" on_ecs=present on_cloudrun=present in_new=present in_port=present
+  [ "$type" = "ecs" ] && on_ecs=absent
+  [ "$type" = "cloudrun" ] && on_cloudrun=absent
+  [ "$mode" = "new" ] && in_new=absent
+  [ "$mode" = "port" ] && in_port=absent
+  fixture_expect "$work" "$label" cru-fixture/gone-on-ecs.txt "$on_ecs"
+  fixture_expect "$work" "$label" cru-fixture/gone-on-cloudrun.txt "$on_cloudrun"
+  fixture_expect "$work" "$label" cru-fixture/gone-in-new.txt "$in_new"
+  fixture_expect "$work" "$label" cru-fixture/gone-in-port "$in_port"
+  fixture_expect "$work" "$label" cru-fixture/kept.txt present
+
+  # Mode lines: the other mode's block and every marker line are gone.
+  local want_lines="both modes|new app only|both modes again"
+  [ "$mode" = "port" ] && want_lines="both modes|port only|both modes again"
+  if [ "$(paste -sd'|' "$work/cru-fixture/mode-lines.txt" 2>/dev/null)" != "$want_lines" ]; then
+    err "$label: cru-fixture/mode-lines.txt should hold only the $mode lines"
+    cat "$work/cru-fixture/mode-lines.txt" || true
+  fi
+
+  if [ "$(sed -n 1p "$work/go.mod")" != "module $module" ]; then
+    err "$label: go.mod should say 'module $module'"
+  fi
+  if [ "$(sed -n 1p "$work/tools/go.mod")" != "module $module/tools" ]; then
+    err "$label: tools/go.mod should say 'module $module/tools'"
+  fi
+  # The module's own import stays alone in the last group.
+  if ! awk -v imp="	\"$module/internal/db\"" '$0 == imp { found = 1; ok = (prev == "") } { prev = $0 } END { exit !(found && ok) }' \
+       "$work/internal/selfcheckfixture/fixture.go"; then
+    err "$label: the module's import should sit alone in its own group"
+  fi
+}
+
+run_fixture() {
+  local work before module
+
+  before="$fail"
+  fail=0
+
+  # A new app on ECS, no option, no terminal: no question, and the module
+  # falls back to the folder name.
+  work="$base/fixture-ecs-go"
+  fresh_copy "$work"
+  fixture_prepare "$work"
+  if (cd "$work" && bin/use-stack ecs go) > "$work.log" 2>&1 < /dev/null; then
+    if grep -q 'Is this a port' "$work.log"; then
+      err "fixture ecs/go: asked a question with no terminal"
+    fi
+    check_result "$work" ecs go new "fixture ecs/go"
+    fixture_check "$work" "fixture ecs/go" ecs new "github.com/CruGlobal/fixture-ecs-go"
+  else
+    err "fixture ecs/go: bin/use-stack failed"
+    cat "$work.log"
+  fi
+
+  # A port on Cloud Run with a long module path from the origin remote.
+  work="$base/fixture-cloudrun-go-port"
+  module="github.com/a-rather-long-organisation-name/an-unusually-long-repository-name-for-the-self-check"
+  fresh_copy "$work"
+  fixture_prepare "$work"
+  (cd "$work" && git init -q && git remote add origin "git@${module%%/*}:${module#*/}.git")
+  if (cd "$work" && bin/use-stack cloudrun go --port) > "$work.log" 2>&1 < /dev/null; then
+    rm -rf "$work/.git"
+    check_result "$work" cloudrun go port "fixture cloudrun/go --port"
+    fixture_check "$work" "fixture cloudrun/go --port" cloudrun port "$module"
+  else
+    err "fixture cloudrun/go --port: bin/use-stack failed"
+    cat "$work.log"
+  fi
+
+  # The module name fill-in with paths that sort after every third-party
+  # import of the stack: one shorter than the placeholder (a port on Cloud
+  # Run) and one long (a new app on ECS). gofmt and the import formatter stay
+  # clean, the module's imports stay in their own group, and the app builds.
+  # The full gate already ran on the rows above, so this is format and build
+  # only.
+  local spec ftype fmode fflag
+  for spec in "cloudrun port github.com/zz/z" \
+              "ecs new github.com/zz-a-rather-long-organisation-name/zz-an-unusually-long-repository-name-that-sorts-last"; do
+    read -r ftype fmode module <<< "$spec"
+    fflag=""
+    [ "$fmode" = "port" ] && fflag="--port"
+    work="$base/fixture-$ftype-go-sorts-last"
+    fresh_copy "$work"
+    fixture_prepare "$work"
+    (cd "$work" && git init -q && git remote add origin "https://${module}.git")
+    if (cd "$work" && bin/use-stack "$ftype" go ${fflag:+"$fflag"}) > "$work.log" 2>&1 < /dev/null; then
+      rm -rf "$work/.git"
+      fixture_check "$work" "fixture $ftype/go $module" "$ftype" "$fmode" "$module"
+      check_format "$work" "$ftype" "fixture $ftype/go $module"
+      if ! go_pinned "$work" build ./... > "$work.build.log" 2>&1; then
+        err "fixture $ftype/go $module: the app does not build"
+        cat "$work.build.log"
+      fi
+    else
+      err "fixture $ftype/go $module: bin/use-stack failed"
+      cat "$work.log"
+    fi
+  done
+
+  # In a terminal with no option, it asks once; "y" makes a port. Needs
+  # util-linux's script(1) for the terminal.
+  work="$base/fixture-cloudrun-go-ask"
+  if script --version 2>&1 | grep -q util-linux; then
+    fresh_copy "$work"
+    if (cd "$work" && printf 'y\n' | script -qec "bin/use-stack cloudrun go" /dev/null) > "$work.log" 2>&1; then
+      if [ "$(grep -c 'Is this a port of an existing app?' "$work.log")" != 1 ]; then
+        err "fixture cloudrun/go in a terminal: should ask exactly once"
+      fi
+      if [ "$(cat "$work/.cru-mode" 2>/dev/null)" != "port" ]; then
+        err "fixture cloudrun/go in a terminal: answering y should make a port"
+      fi
+    else
+      err "fixture cloudrun/go in a terminal: bin/use-stack failed"
+      cat "$work.log"
+    fi
+  else
+    echo "  (skipped the terminal question: no util-linux script(1) here)"
+  fi
+
+  # --port on a stack without modes, and a manifest naming a missing file, are
+  # refused before anything changes.
+  work="$base/fixture-ecs-nodejs-port"
+  fresh_copy "$work"
+  expect_refusal "$work" "fixture ecs/nodejs --port" ecs nodejs --port
+
+  work="$base/fixture-bad-manifest"
+  fresh_copy "$work"
+  echo "leave-out ecs no/such/file" >> "$work/stacks/server/go.manifest"
+  expect_refusal "$work" "fixture a manifest naming a missing file" ecs go
+
+  if [ "$fail" = 0 ]; then echo "✓ fixture"; fi
+  [ "$before" = 0 ] || fail=1
+}
+
+echo "Self-check copies and logs: $base"
+for row in "${rows[@]}"; do
+  # shellcheck disable=SC2086 # a row is words
+  set -- $row
+  case "$1" in
+    combo) run_combo "$2" "$3" "${4:-}" ;;
+    fixture) run_fixture ;;
+  esac
+done
+
+# The full run must have passed the Go gate on every Go row, and the image
+# check on the Go server rows that make a new app. A row missing from the
+# list above fails here, by name.
+if [ "$full_run" = 1 ]; then
+  for want in "ecs/go" "ecs/go --port" "cloudrun/go" "cloudrun/go --port" "lambda/go"; do
+    case " $(printf '[%s] ' ${go_checked[@]+"${go_checked[@]}"})" in
+      *" [$want] "*) ;;
+      *) err "the full run did not pass the Go gate on the row '$want'" ;;
+    esac
+  done
+  for want in "ecs/go" "cloudrun/go"; do
+    case " $(printf '[%s] ' ${image_checked[@]+"${image_checked[@]}"})" in
+      *" [$want] "*) ;;
+      *) err "the full run did not pass the image check on the row '$want'" ;;
+    esac
+  done
+fi
+
+exit "$fail"

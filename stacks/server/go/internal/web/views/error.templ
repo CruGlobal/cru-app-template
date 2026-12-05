@@ -1,0 +1,11 @@
+package views
+
+import "strconv"
+
+// Error is the page for a 4xx or 5xx answer.
+templ Error(p ErrorPage) {
+	@Page(p.Layout) {
+		<h1>{ strconv.Itoa(p.Status) } { p.Message }</h1>
+		<p><a href="/">All tasks</a></p>
+	}
+}
