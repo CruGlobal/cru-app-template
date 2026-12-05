@@ -44,7 +44,7 @@ const (
 	EnvPrefix = "TEST_DB_PREFIX"
 	// DefaultPrefix starts the name of every database the tests create.
 	// It must be unique to this repo on a shared server: change it when you
-	// start a new app from the starter.
+	// start a new app from the template.
 	DefaultPrefix = "app_test_"
 )
 

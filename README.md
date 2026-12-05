@@ -10,14 +10,14 @@ This repo starts from [`cru-app-template`](https://github.com/CruGlobal/cru-app-
 and isn't tied to a stack yet. A stack is two choices:
 
 ```bash
-bin/use-stack <ecs|cloudrun|lambda> <go|nodejs|ruby|python>
+bin/use-stack <ecs|cloudrun|lambda> <go|nodejs|ruby|python> [--port]
 ```
 
-|                | `go`              | `nodejs`             | `ruby`                      | `python`       |
-| -------------- | ----------------- | -------------------- | --------------------------- | -------------- |
-| **`ecs`**      | `net/http` server | TypeScript on Node   | Rack (upgradable to Rails)  | Flask          |
-| **`cloudrun`** | `net/http` server | TypeScript on Node   | Rack (upgradable to Rails)  | Flask          |
-| **`lambda`**   | Go handler        | TypeScript handler   | n/a                         | n/a            |
+|                | `go`                                              | `nodejs`             | `ruby`                      | `python`       |
+| -------------- | ------------------------------------------------- | -------------------- | --------------------------- | -------------- |
+| **`ecs`**      | full stack: web app, Postgres, queue (no sign-in) | TypeScript on Node   | Rack (upgradable to Rails)  | Flask          |
+| **`cloudrun`** | full stack: web app, Postgres, queue, IAP sign-in | TypeScript on Node   | Rack (upgradable to Rails)  | Flask          |
+| **`lambda`**   | Go handler                                        | TypeScript handler   | n/a                         | n/a            |
 
 - **type** — where it runs. `ecs` and `cloudrun` give you a web server that
   listens on `$PORT`; `lambda` gives you a handler invoked by an event, in Go
@@ -25,6 +25,14 @@ bin/use-stack <ecs|cloudrun|lambda> <go|nodejs|ruby|python>
 - **language** — what it's written in. If you have no preference, pick
   **`go`**, Cru's default for new apps. Pick **`nodejs`** (TypeScript) when the
   app has a browser front end, or needs a library that only Node has.
+- **`--port`** (Go on ECS or Cloud Run only): this app is a port of an
+  existing app, so it uses no feature flags. Without it, Go makes a new app.
+
+On ECS and Cloud Run, `go` is the full Go stack: a web app on Postgres, a job
+queue, error reports, one `make check` gate, and tooling for coding agents.
+On Cloud Run it has sign-in with Google IAP. **On ECS it has no sign-in**: its
+example pages, forms and API are open to anyone who can reach the app, so add a
+sign-in before it holds real data.
 
 Run it once, review, and commit. It copies your stack to the repo root, wires up
 CI and dependency updates, and removes everything it no longer needs — including

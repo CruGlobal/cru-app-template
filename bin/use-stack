@@ -731,6 +731,17 @@ fill_block() {
 db_migrate='A migrations job uses the same variables and the same helper. If you turn on
 `database_migrations` in the Terraform, call the helper from the migration
 script and no other wiring is needed.'
+# What the IAP blocks say a missing setting does, how a route skips the
+# gate, and what the home page shows. The Go server stack differs (below).
+iap_no_file='Without that file, local requests get a 401.'
+iap_opt_out='means no `IAP_AUDIENCE`, so the gate 401s everything. Remove or replace it.'
+iap_exempt='an exemption in the gate'
+iap_home='`/` greets the signed-in email.'
+iap_bypass_guard='cru-iap ignores the setting when `IAP_AUDIENCE` is set or on Cloud Run'
+health_extra=''
+# When the database helper connects. The Go server app needs its database.
+db_when=''
+db_when_qs=''
 if [ "$family" = "server" ]; then
   case "$lang" in
     nodejs)
@@ -750,17 +761,33 @@ if [ "$family" = "server" ]; then
       db_vars='`DATABASE_HOST`, `DATABASE_NAME` and `DATABASE_USER`'
       db_extra='' ;;
     go)
-      install_cmd='go mod download'; run_cmd='go run ./cmd/server'; entry='cmd/server/main.go'; gate_file='internal/signin'
-      db_file='internal/db/db.go'; db_call='db.Open(ctx)'
+      # Go and Docker are the only installs: `make db-up` starts the local
+      # Postgres, `make migrate` makes the tables, and `make run` serves on
+      # it (the server never migrates by itself).
+      install_cmd='make db-up && make migrate'; run_cmd='make run'; entry='cmd/server'; gate_file='internal/signin'
+      db_file='internal/db/db.go'; db_call='db.Open(ctx, cfg.Database)'
       db_vars='`DATABASE_HOST`, `DATABASE_NAME` and `DATABASE_USER`'
-      db_extra='- The pool connects lazily, so a wrong setting shows up on the first query,
-  not at startup. Call `pool.Ping(ctx)` after `db.Open` to fail fast instead.'
-      db_migrate='A migrations job uses the same variables and the same helper. The image holds
-only the `/server` binary, so give it a `migrate` subcommand (or build a second
-binary into the image) and point `database_migrations.command` at it. README.md
-shows both.' ;;
+      db_extra='- Each role pings the database once at start, so a wrong setting stops the
+  start, not the first request. `docs/database.md` covers migrations, queries
+  and test databases.'
+      db_migrate='A migrations job uses the same variables and the same helper. The app has a
+`migrate` role for it: set `database_migrations.command` to
+`["/server", "migrate"]` (the module'"'"'s default is the Rails one).
+`docs/roles.md` has the three roles and the Terraform each needs.'
+      # The Go server refuses to start when sign-in is not set up, rather
+      # than answer 401 to everything.
+      iap_no_file='Without that file (and with no `IAP_AUDIENCE`), the server refuses to start.'
+      iap_opt_out='means no `IAP_AUDIENCE`, so the server refuses to start. Replace `cmd/server/gate_iap.go` with the gate the app needs.'
+      iap_exempt='`Public: true` on its row in `internal/web/routes.go` (`TestPublicRoutes` pins that list)'
+      iap_home='The page header shows the signed-in email. `docs/sign-in.md` has the details.'
+      iap_bypass_guard='The server refuses the setting unless `APP_ENV` is `development` and no `IAP_AUDIENCE` or Cloud Run marker is set'
+      health_extra=' `docs/roles.md` says what `/up` may check (never the database).'
+      db_when='The app calls `db.Open(ctx, cfg.Database)` in each role when it starts (`cmd/server/run.go`), so every role needs the database settings.'
+      db_when_qs='This app needs that database: each of its roles opens it when it starts.' ;;
   esac
-  shape_line="It listens on \`\$PORT\` (default \`8080\`) and answers **\`GET /up\`** with \`{\"status\":\"ok\"}\`. Keep it working — $type_label judges every deploy by it."
+  [ -n "$db_when" ] || db_when="It does nothing until you call \`$db_call\`, so an app with no database is unaffected."
+  [ -n "$db_when_qs" ] || db_when_qs='Nothing connects at startup, so an app with no database is unaffected. Call the helper from your code when you need a connection.'
+  shape_line="It listens on \`\$PORT\` (default \`8080\`) and answers **\`GET /up\`** with \`{\"status\":\"ok\"}\`. Keep it working — $type_label judges every deploy by it.$health_extra"
 else
   case "$lang" in
     nodejs) install_cmd='npm ci'; run_cmd='npm run build, then call the exported handler'; entry='src/index.ts' ;;
@@ -804,6 +831,16 @@ EOF
 if [ "$lang" = "go" ] && [ "$family" = "server" ]; then
   # The gate and the agent rules: stacks/docs/agents-server-go.md.
   cat "stacks/docs/agents-server-go.md" >> "$blocks/agents"
+  # What the full stack gives, for the README.
+  cat "stacks/docs/readme-server-go.md" >> "$blocks/readme"
+  if [ "$type" = "ecs" ]; then
+    cat >> "$blocks/readme" <<'EOF'
+
+**This app has no sign-in.** ECS has nothing in front of the app that signs
+people in, so the example app's pages, forms and API are open to anyone who
+can reach it. Add a sign-in before the app holds real data (see AGENTS.md).
+EOF
+  fi
   # ECS has no sign-in in front of the app, so the example app is open.
   if [ "$type" = "ecs" ]; then
     cat >> "$blocks/agents" <<'EOF'
@@ -858,6 +895,10 @@ in **$lang**. It is provisioned with the
 [$tf_module](https://github.com/CruGlobal/cru-terraform-modules/blob/main/$tf_module/README.md)
 Terraform module.
 EOF
+# The Go server stack's three roles each need a setting in that Terraform.
+if [ "$lang" = "go" ] && [ "$family" = "server" ]; then
+  cat "stacks/docs/quickstart-server-go.md" >> "$blocks/quickstart"
+fi
 
 # The database helper ships in the server stacks only (ecs and cloudrun). The
 # README part is a fragment per language under stacks/docs/, because it carries
@@ -867,8 +908,7 @@ if [ "$family" = "server" ]; then
 
   cat > "$blocks/db_agents" <<EOF
 The stack ships a database helper, \`$db_file\`. Use it instead of writing your own
-connection code, and never ask for or store a database password. It does nothing
-until you call \`$db_call\`, so an app with no database is unaffected.
+connection code, and never ask for or store a database password. $db_when
 
 - **IAM mode** (the default on Cloud Run): $db_vars are set.
   The service account logs in with IAM, so there is no password.
@@ -885,9 +925,7 @@ EOF
 
   cat > "$blocks/db_quickstart" <<EOF
 If the app has a Cloud SQL database (from step 2), the stack already has a small
-helper that connects to it: \`$db_file\`. Nothing connects at startup, so an app
-with no database is unaffected. Call the helper from your code when you need a
-connection. Code examples are in
+helper that connects to it: \`$db_file\`. $db_when_qs Code examples are in
 [README.md](./README.md#database-cloud-sql).
 
 IAM login is the default on Cloud Run. The service account is the database user
@@ -936,19 +974,16 @@ The gate is in \`$gate_file\` and uses
 
 - Every route except the \`/up\` health check needs IAP's signed assertion.
   Anything else gets a 401 and an \`iap_rejected\` log line with the reason.
-  \`/\` greets the signed-in email.
+  $iap_home
 - **Running locally:** copy \`.env.development.example\` to
   \`.env.development\` (gitignored) and set \`CRU_IAP_DEV_BYPASS_EMAIL\` to your
-  own email. \`$run_cmd\` then signs every request in as you. Without that
-  file, local requests get a 401. cru-iap ignores the setting when
-  \`IAP_AUDIENCE\` is set or on Cloud Run, and \`.dockerignore\` keeps the file
-  out of the image.
+  own email. \`$run_cmd\` then signs every request in as you. $iap_no_file
+  $iap_bypass_guard, and \`.dockerignore\` keeps the file out of the image.
 - **Sign out** by linking to \`/?gcp-iap-mode=CLEAR_LOGIN_COOKIE\`.
 - **A path that must skip sign-in** (a webhook, a cron call) needs an
-  \`iap.bypass_paths\` entry in the Terraform, an exemption in the gate, and its
+  \`iap.bypass_paths\` entry in the Terraform, $iap_exempt, and its
   own credential check.
-- **Opting out of IAP** (\`exposure\` public or none in TerraBloks) means no
-  \`IAP_AUDIENCE\`, so the gate 401s everything. Remove or replace it.
+- **Opting out of IAP** (\`exposure\` public or none in TerraBloks) $iap_opt_out
 EOF
 
   cat > "$blocks/iap_agents" <<EOF
@@ -970,16 +1005,15 @@ needs IAP's signed assertion, or else a 401. The README's
   in" is the Okta group bound in Terraform, not app code.
 - **Sign out** with \`/?gcp-iap-mode=CLEAR_LOGIN_COOKIE\`.
 - **A path that skips sign-in needs both halves**: an \`iap.bypass_paths\` entry
-  in the Terraform (a TerraBloks / \`cru-terraform\` change) and an exemption in
-  the gate, plus its own credential check. Never read identity on it.
+  in the Terraform (a TerraBloks / \`cru-terraform\` change) and $iap_exempt,
+  plus its own credential check. Never read identity on it.
 EOF
 
   cat > "$blocks/iap_quickstart" <<EOF
 **Before you first run it locally,** copy \`.env.development.example\` to
 \`.env.development\` and replace \`replace-me@cru.org\` with your own email.
 Every route but \`/up\` needs a signed-in person, and locally that is you.
-Without the file, local requests get a 401. It is gitignored and stays out of
-the image.
+$iap_no_file It is gitignored and stays out of the image.
 See [Sign-in (Google IAP)](./README.md#sign-in-google-iap).
 
 $iap_lead
