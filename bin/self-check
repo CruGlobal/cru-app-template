@@ -313,8 +313,10 @@ docs_mentions() {
 # only real things. Every `make <target>` is a target of its Makefile, and
 # every repo path in backticks exists, apart from a few the docs name on
 # purpose: what bin/use-stack removed (itself, stacks/), what a check writes
-# (tmp/), module paths (github.com/...), and what the manifest leaves out for
-# this type or mode (the docs say which runtime or mode has it).
+# (tmp/), module paths (github.com/...), a date such as 1/5/26, and what the
+# manifest leaves out for this type or mode (the docs say which runtime or
+# mode has it). It reads the CRU blocks and docs/*.md, docs/*/*.md, so a
+# port's docs/port too.
 check_go_docs() {
   local work="$1" label="$2" type="$3" mode="$4" targets gone kind file name p g skip
   targets=" $(sed -n 's/^\([a-z][a-z0-9-]*\):.*/\1/p' "$work/Makefile" | tr '\n' ' ') "
@@ -332,6 +334,7 @@ check_go_docs() {
         p="${name#./}"
         p="${p%/}"
         case "$p" in */*) ;; *) continue ;; esac # a file at the root, such as ./server
+        case "$p" in *[A-Za-z]*) ;; *) continue ;; esac # no letter: a date such as 1/5/26
         case "$p" in
           bin/use-stack | bin/self-check | stacks | stacks/* | tmp | tmp/*) continue ;;
         esac
@@ -350,7 +353,7 @@ check_go_docs() {
         ;;
     esac
   done < <(cd "$work" && docs_mentions AGENTS.md README.md QUICK_START.md \
-             $(find docs -maxdepth 2 -name '*.md' -not -path 'docs/port/*' 2>/dev/null | LC_ALL=C sort))
+             $(find docs -maxdepth 2 -name '*.md' 2>/dev/null | LC_ALL=C sort))
 }
 
 # check_result <work> <type> <language> <mode> [<label>]: every assertion on a

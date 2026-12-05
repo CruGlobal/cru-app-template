@@ -12,8 +12,9 @@ they are written out here.)
    **This repo is a new app** (`.cru-mode` says `new`). Unfinished work merges dark behind a feature flag.
    ```
 
-   `internal/opstest` fails until the two agree, and until the steps below are
-   done.
+   `internal/opstest` (`TestModeAgrees`) fails until the two agree, and until
+   steps 2, 3, 4 and 6 are done too: it checks the flag files, the client in
+   `go.mod`, the lint rule and that `docs/port/` is gone.
 
 2. **Add the flag files back.** Copy them from the Go server stack in
    [cru-app-template](https://github.com/CruGlobal/cru-app-template)
@@ -55,7 +56,7 @@ they are written out here.)
    `stacks/docs/flags-server-go.md`. Then remove `docs/port/` from the docs
    list in `AGENTS.md`.
 
-6. **Archive this folder.** Move `docs/port/` to `docs/archive/port/`, so the
-   decisions and differences stay findable.
+6. **Archive this folder**, so the decisions and differences stay findable:
+   `git mv docs/port docs/archive/port`. A new app must have no `docs/port/`.
 
 7. Run `make check`, and open the pull request (`chore: finish the port`).
