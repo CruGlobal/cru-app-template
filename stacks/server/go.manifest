@@ -7,3 +7,9 @@ modes new port
 
 # Files to leave out by type or by mode, one per line:
 #   leave-out <ecs|cloudrun|lambda|new|port> <path>
+
+# The IAP gate's tests boot the app behind IAP, so they go with the gate
+# (cmd/server/iap.go, which bin/use-stack removes for ECS). The open app's
+# test is their ECS twin.
+leave-out ecs      cmd/server/iap_test.go
+leave-out cloudrun cmd/server/open_test.go

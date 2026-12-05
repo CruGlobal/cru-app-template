@@ -1,86 +1,34 @@
 package main
 
 import (
-	"net/http"
-	"net/http/httptest"
+	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
-func TestRoutes(t *testing.T) {
-	// CRU:IAP
-	t.Setenv("IAP_AUDIENCE", "")
-	t.Setenv("CRU_IAP_DEV_BYPASS_EMAIL", "dev@example.com")
-
-	// /CRU:IAP
-	tests := []struct {
-		path string
-		want int
-	}{
-		{"/up", http.StatusOK},
-		{"/", http.StatusOK},
-		{"/nope", http.StatusNotFound},
-	}
-	for _, tt := range tests {
-		if rec := get(t, tt.path); rec.Code != tt.want {
-			t.Errorf("GET %s = %d, want %d", tt.path, rec.Code, tt.want)
+func TestRunUsage(t *testing.T) {
+	for _, args := range [][]string{{"nope"}, {"serve", "extra"}} {
+		var stdout, stderr bytes.Buffer
+		code := run(t.Context(), args, func(string) string { return "" }, &stdout, &stderr)
+		if code != 2 || !strings.Contains(stderr.String(), "usage: server [serve]") {
+			t.Errorf("run(%v): exit %d, stderr %q", args, code, stderr.String())
 		}
 	}
 }
 
-func get(t *testing.T, path string) *httptest.ResponseRecorder {
-	t.Helper()
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
-	rec := httptest.NewRecorder()
-	routes().ServeHTTP(rec, req)
-	return rec
-}
-
-// CRU:IAP
-func TestUpIsAlwaysOpen(t *testing.T) {
-	t.Setenv("IAP_AUDIENCE", "")
-	t.Setenv("CRU_IAP_DEV_BYPASS_EMAIL", "")
-
-	if rec := get(t, "/up"); rec.Code != http.StatusOK {
-		t.Errorf("GET /up = %d, want 200", rec.Code)
-	}
-}
-
-func TestEverythingElseNeedsAnAssertionOrTheDevBypass(t *testing.T) {
-	t.Setenv("IAP_AUDIENCE", "")
-	t.Setenv("CRU_IAP_DEV_BYPASS_EMAIL", "")
-
-	for _, path := range []string{"/", "/nope"} {
-		if rec := get(t, path); rec.Code != http.StatusUnauthorized {
-			t.Errorf("GET %s = %d, want 401", path, rec.Code)
+// With no argument the binary serves: the image's CMD is just ["/server"].
+func TestRunServesByDefault(t *testing.T) {
+	for _, args := range [][]string{nil, {"serve"}} {
+		var stdout, stderr bytes.Buffer
+		code := run(t.Context(), args, func(string) string { return "" }, &stdout, &stderr)
+		if code != 1 || !strings.Contains(stderr.String(), "server serve: database is not configured") {
+			t.Errorf("run(%v) with no settings: exit %d, stderr %q", args, code, stderr.String())
 		}
 	}
 }
 
-func TestDevBypassNamesTheUser(t *testing.T) {
-	t.Setenv("IAP_AUDIENCE", "")
-	t.Setenv("CRU_IAP_DEV_BYPASS_EMAIL", "dev@example.com")
-
-	rec := get(t, "/")
-	if rec.Code != http.StatusOK || rec.Body.String() != "Hello, dev@example.com 👋\n" {
-		t.Errorf("GET / = %d %q, want 200 greeting dev@example.com", rec.Code, rec.Body.String())
-	}
-}
-
-func TestIAPAudienceIgnoresTheDevBypass(t *testing.T) {
-	t.Setenv("IAP_AUDIENCE", "/projects/1/global/backendServices/2")
-	t.Setenv("CRU_IAP_DEV_BYPASS_EMAIL", "dev@example.com")
-
-	if rec := get(t, "/"); rec.Code != http.StatusUnauthorized {
-		t.Errorf("GET / = %d, want 401", rec.Code)
-	}
-	if rec := get(t, "/up"); rec.Code != http.StatusOK {
-		t.Errorf("GET /up = %d, want 200", rec.Code)
-	}
-}
-
-// /CRU:IAP
 func TestLoadDevEnvDropsQuotes(t *testing.T) {
 	path := filepath.Join(t.TempDir(), ".env.development")
 	content := "# comment\nDEV_A=\"a@cru.org\"\nDEV_B='b@cru.org'\nDEV_C = c@cru.org\nDEV_D=\"d\n"
@@ -99,5 +47,20 @@ func TestLoadDevEnvDropsQuotes(t *testing.T) {
 		if got := os.Getenv(key); got != value {
 			t.Errorf("%s = %q, want %q", key, got, value)
 		}
+	}
+}
+
+// A variable that is already set wins over the file.
+func TestLoadDevEnvKeepsWhatIsSet(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".env.development")
+	if err := os.WriteFile(path, []byte("DEV_SET=from-file\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DEV_SET", "from-env")
+
+	loadDevEnv(path)
+
+	if got := os.Getenv("DEV_SET"); got != "from-env" {
+		t.Errorf("DEV_SET = %q, want the value already set", got)
 	}
 }

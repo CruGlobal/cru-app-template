@@ -22,9 +22,14 @@
 # falls back to). They are left there for you to look at.
 #
 # Needs what the stacks need: git, Node and npm, Python 3 (with venv), Ruby and
-# Bundler, and Go. The Go rows run the Go version in the stack's
+# Bundler, Go, make, and Docker. The Go rows run the Go version in the stack's
 # .tool-versions (GOTOOLCHAIN), so any Go new enough to switch toolchains will
-# do. bin/use-stack deletes this script when it activates a stack.
+# do. The Go server rows run the activated app's own gate, `make check`, whose
+# tests need Postgres: the script starts one throwaway Postgres container for
+# them on a free 127.0.0.1 port (named cat-self-check-pg-<pid>) and removes it
+# when it ends. Set SELF_CHECK_DATABASE_URL to a server where the user may
+# CREATE DATABASE to use that instead. bin/use-stack deletes this script when
+# it activates a stack.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -159,6 +164,44 @@ go_pinned() {
   (cd "$dir" && env -u GOROOT GOTOOLCHAIN="go$(golang_version "$dir")" go "$@")
 }
 
+# The Postgres the Go server rows' tests use: SELF_CHECK_DATABASE_URL, or a
+# throwaway container started on first use and removed when the script ends.
+pg_url="${SELF_CHECK_DATABASE_URL:-}"
+pg_container=""
+stop_postgres() {
+  if [ -n "$pg_container" ]; then
+    docker rm -f "$pg_container" >/dev/null 2>&1 || true
+    pg_container=""
+  fi
+}
+trap stop_postgres EXIT
+trap 'exit 130' INT TERM
+
+ensure_postgres() {
+  local port i
+  [ -z "$pg_url" ] || return 0
+  pg_container="cat-self-check-pg-$$"
+  echo "  (starting Postgres for the Go server rows: $pg_container)"
+  docker rm -f "$pg_container" >/dev/null 2>&1 || true
+  if ! docker run -d --name "$pg_container" \
+       -e POSTGRES_USER=app -e POSTGRES_PASSWORD=app -e POSTGRES_DB=app \
+       -p 127.0.0.1::5432 postgres:17 >/dev/null; then
+    pg_container=""
+    return 1
+  fi
+  for i in $(seq 1 60); do
+    if docker exec "$pg_container" pg_isready -U app -d app -h 127.0.0.1 >/dev/null 2>&1; then
+      port="$(docker port "$pg_container" 5432/tcp | sed -n '1s/.*://p')"
+      pg_url="postgres://app:app@127.0.0.1:$port/app?sslmode=disable"
+      return 0
+    fi
+    sleep 1
+  done
+  echo "Postgres did not start in time" >&2
+  docker logs "$pg_container" >&2 || true
+  return 1
+}
+
 # --- The checks on one activated copy -------------------------------------------
 
 # check_result <work> <type> <language> <mode> [<label>]: every assertion on a
@@ -262,6 +305,10 @@ check_result() {
   # prove each activated server app, and the Go Lambda app, builds and passes
   # its own tests.
   if [ "$type" != "lambda" ] || [ "$lang" = "go" ]; then
+    if [ "$lang" = "go" ] && [ "$type" != "lambda" ] && ! ensure_postgres; then
+      err "$label: could not start Postgres for make check (is Docker running?)"
+      return
+    fi
     # set -e does not apply inside an "if" condition, so every step below
     # exits on its own failure.
     if ! (
@@ -281,6 +328,9 @@ check_result() {
           tags=""
           if [ "$type" = "lambda" ]; then tags="-tags lambda.norpc"; fi
           go_pinned . mod tidy -diff || exit 1
+          if [ -f tools/go.mod ]; then
+            (cd tools && env -u GOROOT GOTOOLCHAIN="go$(golang_version ..)" go mod tidy -diff) || exit 1
+          fi
           goroot="$(go_pinned . env GOROOT)" || exit 1
           check="$("$goroot/bin/gofmt" -l .)" || exit 1
           if [ -n "$check" ]; then
@@ -288,10 +338,22 @@ check_result() {
             echo "$check"
             exit 1
           fi
-          # shellcheck disable=SC2086 # $tags is empty or two words
-          go_pinned . build $tags ./... || exit 1
-          # shellcheck disable=SC2086
-          go_pinned . test $tags ./...
+          if [ "$type" = "lambda" ]; then
+            # shellcheck disable=SC2086 # $tags is empty or two words
+            go_pinned . build $tags ./... || exit 1
+            # shellcheck disable=SC2086
+            go_pinned . test $tags ./...
+          else
+            # The server stack's one gate, as its CI runs it: CI set, so a
+            # database test fails rather than skips without Postgres.
+            CI=1 TEST_DATABASE_URL="$pg_url" \
+              env -u GOROOT GOTOOLCHAIN="go$(golang_version .)" make check || exit 1
+            # make check's own last line is the proof (see its Makefile).
+            [ "$(tail -n 1 "$work.test.log")" = "make check: all steps passed" ] || {
+              echo "make check did not end with its all-steps-passed line"
+              exit 1
+            }
+          fi
           ;;
       esac
     ) > "$work.test.log" 2>&1; then
@@ -400,7 +462,7 @@ const (
 
 // Open uses both imports, so the package builds and vets.
 func Open(ctx context.Context) (*pgxpool.Pool, error) {
-	pool, err := db.Open(ctx)
+	pool, err := db.Open(ctx, db.Settings{})
 	if err != nil {
 		return nil, fmt.Errorf("open: %w", err)
 	}
@@ -411,7 +473,10 @@ EOF
   gofmt_bin="$(go_pinned "$stack" env GOROOT)/bin/gofmt"
   "$gofmt_bin" -w "$stack/internal/selfcheckfixture/fixture.go"
 
-  printf 'module __CRU_GO_MODULE__/tools\n\ngo %s\n' "$gover" > "$stack/tools/go.mod"
+  # The real stack has its own tools/go.mod; write one only when it does not.
+  if [ ! -f "$stack/tools/go.mod" ]; then
+    printf 'module __CRU_GO_MODULE__/tools\n\ngo %s\n' "$gover" > "$stack/tools/go.mod"
+  fi
 
   for f in gone-on-ecs.txt gone-on-cloudrun.txt gone-in-new.txt kept.txt gone-in-port/a.txt; do
     echo "self-check fixture" > "$stack/cru-fixture/$f"

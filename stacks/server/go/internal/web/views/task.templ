@@ -1,0 +1,23 @@
+package views
+
+import "__CRU_GO_MODULE__/internal/model"
+
+// Task is one task's page, with the status change form while it is open.
+templ Task(p TaskPage) {
+	@Page(p.Layout) {
+		<h1>{ p.Task.Title }</h1>
+		<p>Status: <span class="status">{ StatusLabel(p.Task.Status) }</span></p>
+		<p>Added <time datetime={ machineStamp(p.Task.CreatedAt) }>{ stamp(p.Task.CreatedAt) }</time></p>
+		switch p.Task.Status {
+			case model.StatusOpen:
+				<form method="post" action={ templ.URL(CompletePath(p.Task.ID)) }>
+					<button type="submit">Mark done</button>
+				</form>
+			case model.StatusDone:
+				if p.Task.CompletedAt != nil {
+					<p>Done <time datetime={ machineStamp(*p.Task.CompletedAt) }>{ stamp(*p.Task.CompletedAt) }</time></p>
+				}
+		}
+		<p><a href="/">All tasks</a></p>
+	}
+}

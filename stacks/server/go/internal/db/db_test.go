@@ -5,33 +5,26 @@ import (
 	"testing"
 )
 
-func env(vars map[string]string) func(string) string {
-	return func(name string) string { return vars[name] }
-}
-
-func TestModeFrom(t *testing.T) {
+func TestMode(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
 		name string
-		vars map[string]string
+		s    Settings
 		want Mode
 	}{
-		{"nothing set", nil, ModeOff},
-		{"url", map[string]string{"DATABASE_URL": "postgres://localhost/app"}, ModePassword},
-		{"password", map[string]string{"DATABASE_PASSWORD": "secret"}, ModePassword},
-		{"iam", map[string]string{"DATABASE_HOST": "10.0.0.5", "DATABASE_NAME": "app", "DATABASE_USER": "app-sa"}, ModeIAM},
-		{"iam missing a var", map[string]string{"DATABASE_HOST": "10.0.0.5", "DATABASE_NAME": "app"}, ModeOff},
-		{"password wins over iam", map[string]string{
-			"DATABASE_PASSWORD": "secret",
-			"DATABASE_HOST":     "10.0.0.5", "DATABASE_NAME": "app", "DATABASE_USER": "app-sa",
-		}, ModePassword},
+		{"nothing set", Settings{}, ModeOff},
+		{"url", Settings{URL: "postgres://localhost/app"}, ModePassword},
+		{"password", Settings{Password: "secret"}, ModePassword},
+		{"iam", Settings{Host: "10.0.0.5", Name: "app", User: "app-sa"}, ModeIAM},
+		{"iam missing a var", Settings{Host: "10.0.0.5", Name: "app"}, ModeOff},
+		{"password wins over iam", Settings{Password: "secret", Host: "10.0.0.5", Name: "app", User: "app-sa"}, ModePassword},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			if got := ModeFrom(env(tt.vars)); got != tt.want {
-				t.Errorf("ModeFrom() = %q, want %q", got, tt.want)
+			if got := tt.s.Mode(); got != tt.want {
+				t.Errorf("Mode() = %q, want %q", got, tt.want)
 			}
 		})
 	}
@@ -40,12 +33,7 @@ func TestModeFrom(t *testing.T) {
 func TestConfigPasswordParts(t *testing.T) {
 	t.Parallel()
 
-	cfg, err := config(env(map[string]string{
-		"DATABASE_HOST":     "db.example.internal",
-		"DATABASE_NAME":     "app",
-		"DATABASE_USER":     "app",
-		"DATABASE_PASSWORD": "p@ss:w/rd",
-	}))
+	cfg, err := poolConfig(Settings{Host: "db.example.internal", Name: "app", User: "app", Password: "p@ss:w/rd"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,11 +49,7 @@ func TestConfigPasswordParts(t *testing.T) {
 func TestConfigIAM(t *testing.T) {
 	t.Parallel()
 
-	cfg, err := config(env(map[string]string{
-		"DATABASE_HOST": "10.0.0.5",
-		"DATABASE_NAME": "app",
-		"DATABASE_USER": "app-sa@example-project.iam",
-	}))
+	cfg, err := poolConfig(Settings{Host: "10.0.0.5", Name: "app", User: "app-sa@example-project.iam"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,12 +72,19 @@ func TestConfigIAM(t *testing.T) {
 func TestConfigOff(t *testing.T) {
 	t.Parallel()
 
-	_, err := config(env(map[string]string{"DATABASE_HOST": "10.0.0.5"}))
-	if err == nil {
+	s := Settings{Host: "10.0.0.5"}
+	if _, err := poolConfig(s); err == nil {
 		t.Fatal("want an error when nothing is configured")
+	}
+	err := s.Check()
+	if err == nil {
+		t.Fatal("Check: want an error when nothing is configured")
 	}
 	if !strings.Contains(err.Error(), "DATABASE_NAME, DATABASE_USER") {
 		t.Errorf("error should name the missing variables: %v", err)
+	}
+	if (Settings{URL: "postgres://localhost/app"}).Check() != nil {
+		t.Error("Check: a DATABASE_URL is enough")
 	}
 }
 
@@ -101,7 +92,7 @@ func TestConfigPasswordWithoutHost(t *testing.T) {
 	t.Parallel()
 
 	// No DATABASE_HOST: pgx falls back to its own default rather than failing.
-	cfg, err := config(env(map[string]string{"DATABASE_NAME": "app", "DATABASE_USER": "app", "DATABASE_PASSWORD": "pw"}))
+	cfg, err := poolConfig(Settings{Name: "app", User: "app", Password: "pw"})
 	if err != nil {
 		t.Fatal(err)
 	}

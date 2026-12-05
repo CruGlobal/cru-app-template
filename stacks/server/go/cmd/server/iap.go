@@ -1,39 +1,34 @@
 package main
 
 import (
-	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 
 	"github.com/CruGlobal/cru-iap/cruiap"
+
+	"__CRU_GO_MODULE__/internal/web"
 )
 
-type emailKey struct{}
+// errIAPRejected is iapGate's refusal. The reason is in the log line.
+var errIAPRejected = errors.New("iap: rejected")
 
-// requireIAP is the IAP sign-in gate: 401 for all but /up.
-func requireIAP(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// /up is the health probe: it calls the container directly, with no IAP assertion.
-		if r.URL.Path == "/up" {
-			next.ServeHTTP(w, r)
-			return
-		}
-
-		result, bypassed := cruiap.DevBypass()
-		if !bypassed {
-			result = cruiap.VerifyRequest(r.Context(), r, cruiap.WithLogger(slog.Default()))
-		}
-		if !result.OK {
-			slog.Warn("iap_rejected", "reason", result.Reason, "path", r.URL.Path)
-			http.Error(w, "Unauthorized", http.StatusUnauthorized)
-			return
-		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), emailKey{}, result.Email)))
-	})
+// iapGate is the IAP sign-in gate, a web.Gate: every route but the public
+// ones (/up) needs IAP's signed assertion, or the dev bypass on a developer
+// machine, else 401.
+type iapGate struct {
+	log *slog.Logger
 }
 
-// signedInEmail is the email requireIAP verified.
-func signedInEmail(r *http.Request) string {
-	email, _ := r.Context().Value(emailKey{}).(string)
-	return email
+// Who implements web.Gate.
+func (g iapGate) Who(r *http.Request) (web.Identity, error) {
+	result, bypassed := cruiap.DevBypass()
+	if !bypassed {
+		result = cruiap.VerifyRequest(r.Context(), r, cruiap.WithLogger(g.log))
+	}
+	if !result.OK {
+		g.log.WarnContext(r.Context(), "iap_rejected", "reason", result.Reason, "path", r.URL.Path)
+		return web.Identity{}, errIAPRejected
+	}
+	return web.Identity{Email: result.Email, Name: result.Name}, nil
 }

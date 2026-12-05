@@ -608,9 +608,72 @@ YAML
     } > .github/workflows/ci.yml
     ;;
   go)
-    # Go tests always run: a Go stack ships with tests, and `go test` passes
-    # when a package has none.
-    { ci_header; cat <<'YAML'
+    if [ "$family" = "server" ]; then
+      # The Go server stack has one gate, `make check`, and CI runs it and
+      # nothing else (internal/opstest pins this file). Its tests need a
+      # Postgres where they may create databases; with CI set, a database
+      # test fails instead of skipping when there is none.
+      cat > .github/workflows/ci.yml <<'YAML'
+name: CI
+# Runs on every pull request as the `lint-and-build` check. Mark it required in
+# the repo's branch ruleset (configured via TerraBloks / cru-terraform) to gate
+# merges, and Dependabot auto-merge, on it. Don't rename the job without
+# updating the ruleset, or merges block on a check that never reports.
+#
+# CI runs `make check` and nothing else. It is the same command a person or an
+# agent runs before a commit, so "green locally" and "green in CI" mean the
+# same thing. Add a step to the Makefile, never here.
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint-and-build:
+    name: lint-and-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: app
+          POSTGRES_USER: app
+          POSTGRES_PASSWORD: app
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U app -d app"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      # With CI set, a database test fails instead of skipping when the
+      # server is missing.
+      CI: "1"
+      # The service's superuser: the test kit creates and drops a database
+      # per test.
+      TEST_DATABASE_URL: postgres://app:app@localhost:5432/app?sslmode=disable
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # The Go release .tool-versions names, with modules and builds cached
+      # on both go.sum files (the dev tools live in tools/go.mod).
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: .tool-versions
+          cache-dependency-path: |
+            go.sum
+            tools/go.sum
+      - name: make check
+        run: make check
+YAML
+    else
+      # Go tests always run: a Go stack ships with tests, and `go test` passes
+      # when a package has none.
+      { ci_header; cat <<'YAML'
       - uses: actions/setup-go@v7
         with:
           go-version-file: .tool-versions
@@ -626,9 +689,10 @@ YAML
       - name: Test
         run: go test __CRU_GO_TAGS__-race ./...
 YAML
-    } > .github/workflows/ci.yml
-    sed -e "s|__CRU_GO_TAGS__|$go_tags|g" .github/workflows/ci.yml > .github/workflows/ci.yml.use-stack.tmp
-    mv .github/workflows/ci.yml.use-stack.tmp .github/workflows/ci.yml
+      } > .github/workflows/ci.yml
+      sed -e "s|__CRU_GO_TAGS__|$go_tags|g" .github/workflows/ci.yml > .github/workflows/ci.yml.use-stack.tmp
+      mv .github/workflows/ci.yml.use-stack.tmp .github/workflows/ci.yml
+    fi
     ;;
 esac
 
@@ -734,7 +798,15 @@ runtime type appears in this repo. Everything after the build (deploy, promote,
 rollback) resolves the type server-side from the app's CruApplicationInfo record.
 EOF
 
-if [ "$lang" = "go" ]; then
+if [ "$lang" = "go" ] && [ "$family" = "server" ]; then
+  cat >> "$blocks/agents" <<'EOF'
+
+Before every commit, run `make check` (`make db-up` first starts the local
+Postgres its tests need). It is the one gate: CI runs it and nothing else, and
+it ends with the line `make check: all steps passed`. Keep new packages under
+`internal/` and new programs under `cmd/<name>/`.
+EOF
+elif [ "$lang" = "go" ]; then
   cat >> "$blocks/agents" <<'EOF'
 
 Before you push, run `golangci-lint run` and `go test __CRU_GO_TAGS__-race ./...`. CI runs both,

@@ -1,6 +1,6 @@
 module __CRU_GO_MODULE__
 
-go 1.27.1
+go 1.27.4
 
 require (
 	github.com/DataDog/dd-trace-go/contrib/aws/datadog-lambda-go/v2 v2.11.2

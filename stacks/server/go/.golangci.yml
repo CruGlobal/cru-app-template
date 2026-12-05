@@ -1,32 +1,87 @@
-# golangci-lint settings. CI runs `golangci-lint run` as part of the
-# lint-and-build check, at the version pinned in .tool-versions. On top of the
-# default linters (errcheck, govet, ineffassign, staticcheck, unused), these
-# catch a few more real bugs without arguing about style.
+# golangci-lint v2. Run with `make lint` (the version is pinned in tools/go.mod).
 version: "2"
 
+run:
+  timeout: 10m
+  tests: true
+
 linters:
+  default: none
   enable:
-    - misspell # common misspellings in comments and strings
-    - noctx # HTTP requests and SQL queries made without a context
-    - thelper # test helpers that forget t.Helper()
-    - usetesting # os.Setenv and friends where the testing package has a safer one
+    # The required set. internal/opstest pins these names.
+    - errcheck
+    - errorlint
+    - gosec
+    - staticcheck
+    - govet
+    - ineffassign
+    - unused
+    - exhaustive
+    - bodyclose
+    - noctx
+    - rowserrcheck
+    - sqlclosecheck
+    - misspell
+    - unconvert
+    - nolintlint
+    # Cheap, high-signal extras.
+    - asciicheck
+    - bidichk
+    - copyloopvar
+    - durationcheck
+    - errchkjson
+    - errname
+    - fatcontext
+    - intrange
+    - makezero
+    - mirror
+    - nilerr
+    - nilnesserr
+    - predeclared
+    - reassign
+    - sloglint
+    - thelper
+    - usestdlibvars
+    - wastedassign
+  settings:
+    exhaustive:
+      # A `default:` does NOT excuse a missing case: every typed-enum switch
+      # names every value, so adding a value is a compile-time-visible change.
+      default-signifies-exhaustive: false
+      check:
+        - switch
+        - mapliteral
+    govet:
+      enable-all: true
+      disable:
+        - fieldalignment
+        - shadow
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+    sloglint:
+      no-mixed-args: true
+      kv-only: true
+    errcheck:
+      check-type-assertions: true
   exclusions:
-    generated: lax
+    generated: strict
     presets:
-      - comments
-      - common-false-positives
-      - legacy
       - std-error-handling
+    rules:
+      # Tests build fixtures with fixed file modes, literal SQL and bare cookies, and run the built binary.
+      - path: _test\.go
+        linters:
+          - gosec
+        text: "G(101|124|202|204|304|306|404)"
 
 formatters:
   enable:
     - gofmt
-    - gofumpt # a stricter gofmt
-    - goimports # gofmt plus grouped, pruned imports
+    - goimports
   settings:
-    gofmt:
-      rewrite-rules:
-        - pattern: interface{}
-          replacement: any
+    goimports:
+      local-prefixes:
+        - __CRU_GO_MODULE__
   exclusions:
-    generated: lax
+    generated: strict

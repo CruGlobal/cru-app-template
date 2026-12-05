@@ -41,6 +41,7 @@ jobs:
           go-version-file: stacks/server/go/.tool-versions
           cache-dependency-path: |
             stacks/server/go/go.sum
+            stacks/server/go/tools/go.sum
             stacks/lambda/go/go.sum
 
       - name: Install check tooling
@@ -93,24 +94,13 @@ jobs:
       - name: The Go stacks pin the same versions
         run: diff stacks/server/go/.tool-versions stacks/lambda/go/.tool-versions
 
-      - name: Read the Go stacks' golangci-lint versions
+      - name: Read the Go Lambda stack's golangci-lint version
         id: lintver
-        run: |
-          echo "server=v$(awk '$1=="golangci-lint"{print $2}' stacks/server/go/.tool-versions)" >> "$GITHUB_OUTPUT"
-          echo "lambda=v$(awk '$1=="golangci-lint"{print $2}' stacks/lambda/go/.tool-versions)" >> "$GITHUB_OUTPUT"
+        run: echo "lambda=v$(awk '$1=="golangci-lint"{print $2}' stacks/lambda/go/.tool-versions)" >> "$GITHUB_OUTPUT"
 
-      - name: Go server stack lint
-        uses: golangci/golangci-lint-action@v9
-        with:
-          version: ${{ steps.lintver.outputs.server }}
-          working-directory: stacks/server/go
-
-      - name: Go server stack build & test
-        working-directory: stacks/server/go
-        run: |
-          go mod tidy -diff
-          go build ./...
-          go test -race ./...
+      # The Go server stack is checked only after activation: its gate is its
+      # own `make check` (lint, nilaway, tests with Postgres, govulncheck),
+      # which the self-check below runs on the ecs and cloudrun results.
 
       # The Lambda image builds with -tags lambda.norpc, so build, test and lint
       # that code (the stack's .golangci.yml sets the tag for the linter).
