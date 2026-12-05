@@ -42,28 +42,29 @@ func recipe(t *testing.T, makefile, target string) string {
 	return strings.Join(lines, "\n")
 }
 
-// TestMakeCheckSteps pins the steps of make check, their order and the
-// command each one runs.
+// TestMakeCheckSteps pins the steps of make check and make check-slice,
+// their order and the command each one runs.
 func TestMakeCheckSteps(t *testing.T) {
 	makefile := read(t, "Makefile")
-	const steps = "CHECK_STEPS := hooks generate-check lint nilaway test vuln\n"
-	if !strings.Contains(makefile, steps) {
-		t.Errorf("the Makefile must hold the line %q", strings.TrimSpace(steps))
+	for _, steps := range []string{
+		"CHECK_STEPS := hooks generate-check lint nilaway test vuln\n",
+		"SLICE_STEPS := hooks generate-check lint nilaway test-slice vuln ownership\n",
+	} {
+		if !strings.Contains(makefile, steps) {
+			t.Errorf("the Makefile must hold the line %q", strings.TrimSpace(steps))
+		}
 	}
 	want := map[string][]string{
-		"check": {
-			"@scripts/check-stamp begin",
-			"for step in $(CHECK_STEPS); do",
-			"$(MAKE) --no-print-directory $$step;",
-			"@scripts/check-stamp end",
-			`@echo "make check: all steps passed"`,
-		},
+		"check":          {"@MAKE='$(MAKE)' scripts/check-run check $(CHECK_STEPS)"},
+		"check-slice":    {"@MAKE='$(MAKE)' scripts/check-run check-slice $(SLICE_STEPS)"},
 		"hooks":          {"@scripts/install-hooks"},
 		"generate":       {"$(GO) tool templ generate -path internal", "$(TOOL) sqlc generate"},
 		"generate-check": {"$(MAKE) --no-print-directory generate >/dev/null;", `if [[ "$$before" != "$$after" ]]; then`, "exit 1;"},
-		"lint":           {"$(TOOL) golangci-lint run ./..."},
-		"nilaway":        {"$(TOOL) nilaway", "-include-pkgs=$(MODULE)", "-test=false", "./..."},
-		"test":           {"$(GO) test -race -count=1 ./..."},
+		"lint":           {"scripts/slot lint $(TOOL) golangci-lint run ./..."},
+		"nilaway":        {"scripts/slot lint $(TOOL) nilaway", "-include-pkgs=$(MODULE)", "-test=false", "./..."},
+		"test":           {"scripts/slot test $(GO) test -race -count=1 $(TEST_FLAGS) ./..."},
+		"test-slice":     {"scripts/slice-packages > tmp/check/slice-packages.txt", "scripts/slot test $(GO) test -race -count=1 $(TEST_FLAGS) $$pkgs"},
+		"ownership":      {"@bin/check-ownership $(AREA)"},
 		"vuln":           {"$(TOOL) govulncheck ./..."},
 	}
 	for target, parts := range want {
@@ -77,10 +78,6 @@ func TestMakeCheckSteps(t *testing.T) {
 			}
 			at += i + len(part)
 		}
-	}
-	// The last thing make check prints is the line people and scripts read.
-	if got := recipe(t, makefile, "check"); !strings.HasSuffix(got, `@echo "make check: all steps passed"`) {
-		t.Errorf("make check must end with the all steps passed line; its recipe is:\n%s", got)
 	}
 }
 
@@ -169,7 +166,7 @@ func TestRequiredCheckNames(t *testing.T) {
 // TestCommitHook checks the hook files are there, runnable, and compare the
 // tree being committed with make check's stamp.
 func TestCommitHook(t *testing.T) {
-	for _, path := range []string{".githooks/pre-commit", ".githooks/pre-merge-commit", "scripts/check-stamp", "scripts/install-hooks"} {
+	for _, path := range []string{".githooks/pre-commit", ".githooks/pre-merge-commit", "scripts/check-stamp", "scripts/check-run", "scripts/install-hooks"} {
 		info, err := os.Stat(filepath.Join(root, path))
 		if err != nil {
 			t.Errorf("%s: %v", path, err)

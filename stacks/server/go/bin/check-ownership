@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# bin/check-ownership [<area>]: lists the paths this branch changed outside
+# its area, and fails when there is one. bin/check-ownership --owner <path>
+# prints the area that owns a path.
+#
+# ownership.txt maps paths to areas, one "<glob> <area>" per line; "#"
+# starts a comment. The first line that matches a path wins, and "dir/*"
+# covers everything under dir. Keep it coarse: one line per folder.
+#   - A path no line matches is free for every area.
+#   - A _test.go file is free for every area, except one the gate area owns:
+#     the gate's tests are the gate.
+#
+# The area is the argument, else AREA from the environment or from
+# .env.development (bin/worktree <name> <area> writes it). It is optional to
+# use: with no ownership.txt, or no area, it says so and passes. make
+# check-slice runs it; the changed paths come from scripts/changed-files.
+set -euo pipefail
+
+cd "$(git rev-parse --show-toplevel)"
+file=ownership.txt
+
+if [ ! -f "$file" ]; then
+  echo "check-ownership: no $file; nothing to check"
+  exit 0
+fi
+
+# The table, comments and blank lines left out; every line must be two words.
+table="$(awk '
+  { sub(/#.*/, "") }
+  NF == 0 { next }
+  NF != 2 { printf "check-ownership: %s line %d: write it as <glob> <area>\n", FILENAME, FNR > "/dev/stderr"; bad = 1; next }
+  { print $1, $2 }
+  END { exit bad }
+' "$file")"
+
+owner() {
+  local glob area
+  while read -r glob area; do
+    # shellcheck disable=SC2053 # the glob is a pattern on purpose
+    if [[ "$1" == $glob ]]; then
+      echo "$area"
+      return
+    fi
+  done <<< "$table"
+}
+
+if [ "${1:-}" = --owner ]; then
+  [ $# -eq 2 ] || { echo "usage: bin/check-ownership --owner <path>" >&2; exit 2; }
+  owner "$2"
+  exit 0
+fi
+
+area="${1:-${AREA:-}}"
+if [ -z "$area" ] && [ -f .env.development ]; then
+  area="$(sed -n 's/^AREA=//p' .env.development | tail -n 1)"
+fi
+if [ -z "$area" ]; then
+  echo "check-ownership: no area (bin/check-ownership <area>, or AREA in .env.development); nothing to check"
+  exit 0
+fi
+if ! awk -v a="$area" '$2 == a { found = 1 } END { exit !found }' <<< "$table"; then
+  echo "check-ownership: $file names no area $area" >&2
+  exit 2
+fi
+
+changed="$(scripts/changed-files)"
+outside=0
+while IFS= read -r path; do
+  [ -n "$path" ] || continue
+  who="$(owner "$path")"
+  case "$path" in
+    *_test.go) [ "$who" = gate ] || continue ;;
+  esac
+  if [ -n "$who" ] && [ "$who" != "$area" ]; then
+    echo "  $path (area $who)"
+    outside=$((outside + 1))
+  fi
+done <<< "$changed"
+
+if [ "$outside" -gt 0 ]; then
+  echo "check-ownership: $outside changed path(s) outside the area $area; move that work to a branch of its own area, or ask for it"
+  exit 1
+fi
+echo "check-ownership: every changed path is in the area $area or free"

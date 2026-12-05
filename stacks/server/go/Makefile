@@ -1,5 +1,8 @@
 # `make check` is the only gate: CI runs it and nothing else, and the commit
-# hook refuses a commit it has not passed on. Run it before every commit.
+# hook refuses a commit it has not passed on. On a branch of your own, `make
+# check-slice` (the same steps, tests only of the packages you changed) is
+# enough before a commit; the train and CI run the full `make check`.
+# `scripts/wait-check` runs either one and waits for it with a heartbeat.
 #
 # Tools are pinned in go.mod (templ, so the generator and the runtime match)
 # and in tools/go.mod (everything else) and run through `go tool`, so only Go
@@ -30,6 +33,13 @@ export TEST_DATABASE_URL DB_PORT
 ifdef TEST_DB_PREFIX
 export TEST_DB_PREFIX
 endif
+# bin/worktree gives each worktree its own temp folder.
+ifdef TMPDIR
+export TMPDIR
+endif
+# `go test -p`: how many packages test at once (Go's default when empty).
+CHECK_TEST_P      ?=
+TEST_FLAGS        := $(if $(CHECK_TEST_P),-p $(CHECK_TEST_P))
 
 # Generated files: templ views and sqlc queries.
 GENERATED = find . -path ./tools -prune -o -type f \
@@ -38,21 +48,28 @@ GENERATED = find . -path ./tools -prune -o -type f \
 # The steps of make check, in order. internal/opstest pins this list and
 # what each step runs, so a weaker gate shows up as a failing test.
 CHECK_STEPS := hooks generate-check lint nilaway test vuln
+# make check-slice: the same steps, but the tests only of the packages that
+# hold a changed file, and the ownership check of the worktree's area.
+SLICE_STEPS := hooks generate-check lint nilaway test-slice vuln ownership
 
-.PHONY: all check $(CHECK_STEPS) generate build image run db-up db-down tidy
+.PHONY: all check check-slice $(CHECK_STEPS) test-slice ownership generate build image run db-up db-down tidy
 
 all: check
 
-## check: the gate. Ends with "make check: all steps passed" and stamps the
-## tree it checked, which is the only tree the commit hook lets through.
+## check: the gate. scripts/check-run runs every step, even after one fails,
+## keeps each step's log in tmp/check/, ends with "make check: all steps
+## passed (<duration>)" and stamps the tree it checked, which is the only
+## tree the commit hook lets through. One check at a time per worktree.
 check:
-	@scripts/check-stamp begin
-	@for step in $(CHECK_STEPS); do \
-		echo "== make $$step"; \
-		$(MAKE) --no-print-directory $$step; \
-	done
-	@scripts/check-stamp end
-	@echo "make check: all steps passed"
+	@MAKE='$(MAKE)' scripts/check-run check $(CHECK_STEPS)
+
+## check-slice: the gate for a commit on your own branch. Every step of make
+## check on the whole tree, but the tests only of the packages that hold a
+## file changed against main (scripts/slice-packages). Same stamp. Ends with
+## "make check-slice: all steps passed (<duration>; tests of <n> of <m>
+## packages)". Refused under CI and in the train.
+check-slice:
+	@MAKE='$(MAKE)' scripts/check-run check-slice $(SLICE_STEPS)
 
 ## hooks: point git at .githooks (the commit hook). Refuses another setting.
 hooks:
@@ -80,11 +97,11 @@ generate-check:
 
 ## lint: golangci-lint (config in .golangci.yml).
 lint:
-	$(TOOL) golangci-lint run ./...
+	scripts/slot lint $(TOOL) golangci-lint run ./...
 
 ## nilaway: nil-safety analysis of our own packages, generated code left out.
 nilaway:
-	$(TOOL) nilaway \
+	scripts/slot lint $(TOOL) nilaway \
 		-include-pkgs=$(MODULE) \
 		-exclude-pkgs=$(MODULE)/internal/db/sqlcdb \
 		-exclude-file-docstrings="Code generated,DO NOT EDIT" \
@@ -94,7 +111,23 @@ nilaway:
 ## test: every test with the race detector. Database tests use
 ## TEST_DATABASE_URL (run `make db-up` first).
 test:
-	$(GO) test -race -count=1 ./...
+	scripts/slot test $(GO) test -race -count=1 $(TEST_FLAGS) ./...
+
+## test-slice: the tests of make check-slice, only the packages that hold a
+## changed file. The list goes to tmp/check/slice-packages.txt.
+test-slice:
+	@mkdir -p tmp/check
+	@GO='$(GO)' scripts/slice-packages > tmp/check/slice-packages.txt
+	@head -n 1 tmp/check/slice-packages.txt
+	@pkgs="$$(grep -v '^#' tmp/check/slice-packages.txt || true)"; \
+	if [ -z "$$pkgs" ]; then echo "no package holds a changed file; no tests to run"; exit 0; fi; \
+	scripts/slot test $(GO) test -race -count=1 $(TEST_FLAGS) $$pkgs
+
+## ownership: the paths this branch changed outside its area (AREA, which
+## bin/worktree writes to .env.development). Passes with no area or no
+## ownership.txt.
+ownership:
+	@bin/check-ownership $(AREA)
 
 ## vuln: known vulnerabilities in code the app can reach.
 vuln:

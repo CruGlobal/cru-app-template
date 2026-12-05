@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# scripts/changed-files: the paths this tree changed against main, one per
+# line, sorted: everything that differs from the merge base with main
+# (committed, staged or not, deleted files too, a move as both paths) plus
+# untracked files git does not ignore. Paths are relative to the repo root.
+#
+# main is the local branch main, else origin/main. CHECK_BASE names another
+# ref to compare with. make check-slice (scripts/slice-packages) and
+# bin/check-ownership read it.
+set -euo pipefail
+
+cd "$(git rev-parse --show-toplevel)"
+
+ref="${CHECK_BASE:-}"
+if [ -z "$ref" ]; then
+  for candidate in main origin/main; do
+    if git rev-parse -q --verify "$candidate^{commit}" >/dev/null; then
+      ref="$candidate"
+      break
+    fi
+  done
+fi
+if [ -z "$ref" ]; then
+  echo "changed-files: no main or origin/main to compare with (set CHECK_BASE)" >&2
+  exit 2
+fi
+base="$(git merge-base HEAD "$ref")" || {
+  echo "changed-files: this branch shares no history with $ref" >&2
+  exit 2
+}
+
+{
+  git diff --name-only --no-renames "$base"
+  git ls-files --others --exclude-standard
+} | LC_ALL=C sort -u

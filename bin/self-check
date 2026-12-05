@@ -348,8 +348,12 @@ check_result() {
             # database test fails rather than skips without Postgres.
             CI=1 TEST_DATABASE_URL="$pg_url" \
               env -u GOROOT GOTOOLCHAIN="go$(golang_version .)" make check || exit 1
-            # make check's own last line is the proof (see its Makefile).
-            [ "$(tail -n 1 "$work.test.log")" = "make check: all steps passed" ] || {
+            # make check's own last line is the proof (see its Makefile):
+            # "make check: all steps passed (<duration>)".
+            case "$(tail -n 1 "$work.test.log")" in
+              "make check: all steps passed ("*")") ;;
+              *) false ;;
+            esac || {
               echo "make check did not end with its all-steps-passed line"
               exit 1
             }
