@@ -136,6 +136,10 @@ func worker(ctx context.Context, getenv func(string) string, log *slog.Logger) e
 	if err != nil {
 		return err
 	}
+	// Jobs that fail for good, and panics, go to Flightdeck. Close sends
+	// what is queued before the worker returns.
+	report := errreport.New(cfg.ErrReport)
+	defer report.Close()
 	pool, err := db.Open(ctx, cfg.Database)
 	if err != nil {
 		return err
@@ -145,7 +149,7 @@ func worker(ctx context.Context, getenv func(string) string, log *slog.Logger) e
 		return fmt.Errorf("db: ping: %w", err)
 	}
 
-	w := queue.NewWorker(pool, log, queue.Options{Grace: workerGrace})
+	w := queue.NewWorker(pool, log, queue.Options{Grace: workerGrace, Report: report})
 	// Every package with job handlers registers them here.
 	tasks.New(pool, notify.Log{Logger: log}).Register(w)
 
@@ -181,6 +185,10 @@ func migrate(ctx context.Context, getenv func(string) string, log *slog.Logger) 
 	if err != nil {
 		return err
 	}
+	// A failed migration stops the deploy, so it is reported too. Close
+	// sends the report before migrate returns.
+	report := errreport.New(cfg.ErrReport)
+	defer report.Close()
 	pool, err := db.Open(ctx, cfg.Database)
 	if err != nil {
 		return err
@@ -188,6 +196,7 @@ func migrate(ctx context.Context, getenv func(string) string, log *slog.Logger) 
 	defer pool.Close()
 	applied, err := db.Migrate(ctx, pool, log)
 	if err != nil {
+		report.Error(ctx, err)
 		return err
 	}
 	log.Info("migrate done", "applied", len(applied))
