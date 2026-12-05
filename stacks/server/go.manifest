@@ -8,8 +8,21 @@ modes new port
 # Files to leave out by type or by mode, one per line:
 #   leave-out <ecs|cloudrun|lambda|new|port> <path>
 
-# The IAP gate's tests boot the app behind IAP, so they go with the gate
-# (cmd/server/iap.go, which bin/use-stack removes for ECS). The open app's
-# test is their ECS twin.
-leave-out ecs      cmd/server/iap_test.go
-leave-out cloudrun cmd/server/open_test.go
+# Sign-in, as a file pair behind one seam (web.Gate). Cloud Run has Google
+# IAP in front and keeps the real gate: cmd/server/gate_iap.go, the IAP check
+# in internal/signin (with its fake Google), the IAP settings and the test
+# harness's half that signs real tokens. ECS has nothing in front and keeps
+# cmd/server/gate_open.go, which lets everyone in, and the harness's fake
+# Gate. Each runtime's tests go with its files. (bin/use-stack also strips
+# the IAP library from go.mod and go.sum, and .env.development.example, for
+# ECS.)
+leave-out ecs      cmd/server/gate_iap.go
+leave-out ecs      cmd/server/gate_iap_test.go
+leave-out ecs      internal/signin
+leave-out ecs      internal/config/config_iap.go
+leave-out ecs      internal/config/config_iap_test.go
+leave-out ecs      internal/web/gate_iap_test.go
+leave-out ecs      internal/web/webtest/gate_iap.go
+leave-out cloudrun cmd/server/gate_open.go
+leave-out cloudrun cmd/server/gate_open_test.go
+leave-out cloudrun internal/web/webtest/gate_open.go

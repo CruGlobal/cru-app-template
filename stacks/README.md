@@ -110,9 +110,10 @@ AGENTS.md and QUICK_START.md. Change the helper and its fragment together.
 
 Each server stack checks Google IAP's signed assertion with
 [`cru-iap`](https://github.com/CruGlobal/cru-iap) (`src/app.ts`, `app/main.py`,
-`lib/app.rb` or `cmd/server/iap.go`). Every route but `/up` needs a verified
+`lib/app.rb` or `internal/signin`). Every route but `/up` needs a verified
 assertion, else 401 with an `iap_rejected` log line. It fails closed in every
-environment, even with `IAP_AUDIENCE` unset. `/up` stays open because it is the
+environment, even with `IAP_AUDIENCE` unset (the Go server refuses to start
+then). `/up` stays open because it is the
 health check, and the probe calls the container directly, not through IAP.
 
 The gate is for Cloud Run only. ECS has no IAP in front, so there it would 401
@@ -121,7 +122,10 @@ when it sees `IAP_AUDIENCE` or Cloud Run). So `bin/use-stack` strips it for ECS:
 lines between `// CRU:IAP` and `// /CRU:IAP` (or `#`) are the gate, and a
 `// CRU:ECS ` line is its ECS replacement, commented out. Cloud Run keeps the
 gate and drops the ECS lines; ECS does the opposite, and also loses `cru-iap`
-from its manifest, `cmd/server/iap.go` and `.env.development.example`. Keep
+from its manifest and `.env.development.example`. The Go stack swaps whole
+files instead of lines: `stacks/server/go.manifest` leaves out
+`cmd/server/gate_iap.go` and the other sign-in files for ECS, and
+`cmd/server/gate_open.go` (which lets everyone in) for Cloud Run. Keep
 the markers whole-line, and keep both versions building: CI activates every
 combo and runs its tests.
 

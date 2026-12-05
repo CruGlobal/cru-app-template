@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"__CRU_GO_MODULE__/internal/errreport"
 	"__CRU_GO_MODULE__/internal/errreport/errreporttest"
@@ -56,5 +57,43 @@ func TestPanicIsReported(t *testing.T) {
 		if want := (errreport.Job{Kind: string(kindEcho), ID: id, Attempts: i + 1}); r.Job != want {
 			t.Errorf("report %d job %+v, want %+v", i, r.Job, want)
 		}
+	}
+}
+
+// TestLeaseRunOutIsReported: when the lease runs out on the last allowed
+// attempt, the worker that takes the job over marks it failed and reports
+// it once, with the job attached.
+func TestLeaseRunOutIsReported(t *testing.T) {
+	pool := testkit.NewDB(t).Pool
+	started, release := make(chan struct{}), make(chan struct{})
+	stuck := newWorker(t, pool, queue.Options{Lease: 200 * time.Millisecond}, func(context.Context, queue.Job) error {
+		close(started)
+		<-release
+		return nil
+	})
+	rec := &errreporttest.Recorder{}
+	healthy := newWorker(t, pool, queue.Options{Report: rec}, func(context.Context, queue.Job) error {
+		t.Error("the job ran again")
+		return nil
+	})
+	id := enqueue(t, pool, queue.MaxAttempts(1))
+	stuckDone := make(chan error, 1)
+	go func() {
+		_, err := stuck.RunOne(context.WithoutCancel(t.Context()))
+		stuckDone <- err
+	}()
+	<-started
+	waitFor(t, "the lease to run out", func() bool { return runOne(t, healthy) })
+	close(release)
+	if err := <-stuckDone; err != nil {
+		t.Fatal(err)
+	}
+	reports := rec.Reports()
+	if len(reports) != 1 {
+		t.Fatalf("%d reports, want 1: %+v", len(reports), reports)
+	}
+	want := errreport.Job{Kind: string(kindEcho), ID: id, Attempts: 2}
+	if r := reports[0]; r.Err == nil || !strings.Contains(r.Err.Error(), "never finished") || !r.HasJob || r.Job != want {
+		t.Fatalf("report: %+v, want a never-finished error with job %+v", r, want)
 	}
 }
