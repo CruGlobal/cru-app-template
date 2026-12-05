@@ -1,0 +1,200 @@
+#!/usr/bin/env bash
+# bin/train [--open-pr] [--title <title>] [--base <branch>] <branch>...:
+# lands ready agent branches as ONE ordinary pull request.
+#
+# A local tool for a session with several agents. The repo's normal flow
+# stays as it is (one pull request per branch, squash-merged with
+# auto-merge); the train only bundles branches into one such pull request.
+# It never pushes to main and never merges a pull request.
+#
+#   1. Takes the train lock (<git common dir>/train.lock), so one train runs
+#      at a time.
+#   2. Merges the branches one by one, in the order given, onto local main
+#      (or --base). It merges with git merge-tree, so nothing is checked out
+#      for it. A branch that conflicts is bounced, and the rest go on.
+#   3. Checks the merged tree with the one full make check, in a worktree of
+#      its own (<repo>.wt/train-<time>) with CHECK_TRAIN=1 (slot 0, and
+#      make check-slice refuses), judged by make check's own last line.
+#   4. When it fails, it bisects: it checks the first half of the branches,
+#      and so on, to find the first branch that turns the check red,
+#      bounces it, and checks the rest again.
+#   5. Leaves the green result on a local branch train/<time> and prints the
+#      two commands that open the pull request. With --open-pr it runs them:
+#      it pushes train/<time> (never main) and opens one pull request with
+#      gh, which then goes through the required checks like any other.
+#
+# Logs: <git common dir>/train-logs/<time>/. Exit status: 0 when every
+# branch landed, 1 when one was bounced or none landed, 2 for a usage error
+# or a busy lock.
+set -euo pipefail
+
+die() {
+  echo "bin/train: $*" >&2
+  exit 2
+}
+say() { echo "bin/train: $*"; }
+
+open_pr="" title="" base=main
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --open-pr) open_pr=1; shift ;;
+    --title) [ $# -ge 2 ] || die "--title needs a value"; title="$2"; shift 2 ;;
+    --base) [ $# -ge 2 ] || die "--base needs a value"; base="$2"; shift 2 ;;
+    --*) die "unknown option $1" ;;
+    *) break ;;
+  esac
+done
+[ $# -ge 1 ] || die "usage: bin/train [--open-pr] [--title <title>] [--base <branch>] <branch>..."
+
+common="$(git rev-parse --path-format=absolute --git-common-dir)"
+repo="$(dirname "$common")"
+cd "$repo"
+git rev-parse -q --verify "refs/heads/$base" >/dev/null || die "no local branch $base"
+for b in "$@"; do
+  case "$b" in main | master | "$base" | train/*) die "$b is not an agent branch" ;; esac
+  git rev-parse -q --verify "refs/heads/$b" >/dev/null || die "no local branch $b"
+done
+
+# 1. The lock: a folder holding the train's pid. A dead pid's lock is stale.
+lock="$common/train.lock"
+if ! mkdir "$lock" 2>/dev/null; then
+  other="$(cat "$lock/pid" 2>/dev/null || true)"
+  if [ -z "$other" ] || kill -0 "$other" 2>/dev/null; then
+    die "another train is running (pid ${other:-starting}); wait for it"
+  fi
+  rm -rf "$lock"
+  mkdir "$lock" 2>/dev/null || die "another train took the lock first"
+fi
+echo $$ > "$lock/pid"
+
+stamp="$(date -u +%Y%m%d-%H%M%S)"
+train="train/$stamp"
+path="$repo.wt/train-$stamp"
+logs="$common/train-logs/$stamp"
+mkdir -p "$logs"
+cleanup() {
+  git worktree remove --force "$path" 2>/dev/null || true
+  rm -rf "$lock"
+}
+trap cleanup EXIT
+
+bounced=()
+bounce() {
+  bounced+=("$1: $2")
+  say "bounced $1: $2"
+}
+
+# build <branch>...: the commit of base with the branches merged in, in order.
+build() {
+  local c out b
+  c="$(git rev-parse "$base")"
+  for b in "$@"; do
+    out="$(git merge-tree --write-tree --no-messages "$c" "$b")" || return 1
+    c="$(git commit-tree "${out%%$'\n'*}" -p "$c" -p "$b" -m "Merge branch '$b' into $train")"
+  done
+  echo "$c"
+}
+
+# 2. Merge one by one; a conflict bounces the branch.
+merged=()
+for b in "$@"; do
+  if git merge-base --is-ancestor "$b" "$base"; then
+    say "skipped $b: it is already in $base"
+  elif build ${merged[@]+"${merged[@]}"} "$b" > /dev/null 2>&1; then
+    merged+=("$b")
+  else
+    bounce "$b" "it conflicts with $base or a branch before it; merge $base into it and run the train again"
+  fi
+done
+
+# 3. The check, in the train's own worktree, judged by its last line.
+git worktree add --quiet --detach "$path" "$base"
+prefix="$(sed -n 's/^[[:space:]]*DefaultPrefix = "\(.*\)"$/\1/p' internal/testkit/db.go 2>/dev/null || true)"
+{
+  if [ -f .env.development ]; then grep -vE '^(PORT|TEST_DB_PREFIX|AREA|TMPDIR)=' .env.development || true; fi
+  if [ -n "$prefix" ]; then echo "TEST_DB_PREFIX=${prefix}train_"; fi
+} > "$path/.env.development"
+
+runs=0
+last_log=""
+check() { # check <commit> <what>: 0 when make check passes on it
+  local line
+  runs=$((runs + 1))
+  last_log="$logs/check-$runs.log"
+  git -C "$path" checkout --quiet --force --detach "$1"
+  git -C "$path" clean -fdq
+  say "make check on $2 (log: $last_log)"
+  (cd "$path" && CHECK_TRAIN=1 make check) > "$last_log" 2>&1 || true
+  line="$(grep -Ev '^make(\[[0-9]+\])?: \*\*\* ' "$last_log" | tail -n 1)"
+  say "  $line"
+  case "$line" in "make check: all steps passed ("*")") return 0 ;; esac
+  return 1
+}
+
+# 4. Bisect a red result: base counts as green, all of merged as red; find
+# the first branch whose prefix is red, bounce it, and check the rest again.
+tip=""
+while [ ${#merged[@]} -gt 0 ]; do
+  tip="$(build "${merged[@]}")"
+  if check "$tip" "${#merged[@]} branch(es): ${merged[*]}"; then break; fi
+  red_log="$last_log"
+  lo=0
+  hi=${#merged[@]}
+  while [ $((hi - lo)) -gt 1 ]; do
+    mid=$(((lo + hi) / 2))
+    if check "$(build "${merged[@]:0:mid}")" "the first $mid: ${merged[*]:0:mid}"; then
+      lo=$mid
+    else
+      hi=$mid
+      red_log="$last_log"
+    fi
+  done
+  bad="${merged[hi - 1]}"
+  if [ "$hi" -eq 1 ]; then
+    bounce "$bad" "make check fails with it on $base (or $base itself is red); log: $red_log"
+  else
+    bounce "$bad" "make check fails once it is merged after ${merged[*]:0:hi-1}; log: $red_log"
+  fi
+  merged=("${merged[@]:0:hi-1}" "${merged[@]:hi}")
+  tip=""
+done
+
+if [ ${#merged[@]} -eq 0 ]; then
+  say "nothing landed"
+  exit 1
+fi
+
+# 5. The green result, and the one pull request.
+git branch --force "$train" "$tip"
+case "$train" in train/*) ;; *) die "refusing to name the result $train" ;; esac
+if [ -z "$title" ]; then
+  if [ ${#merged[@]} -eq 1 ]; then
+    title="$(git log -1 --format=%s "${merged[0]}")"
+  else
+    title="chore: merge train of ${#merged[@]} branches"
+  fi
+fi
+body="$logs/pr-body.md"
+{
+  echo "Merge train of:"
+  for b in "${merged[@]}"; do echo "- $b"; done
+  if [ ${#bounced[@]} -gt 0 ]; then
+    echo
+    echo "Bounced (not in this pull request):"
+    for b in "${bounced[@]}"; do echo "- ${b%%: *}"; done
+  fi
+  echo
+  echo "\`$(tail -n 1 "$last_log")\` on the merged tree."
+} > "$body"
+
+say "landed on $train: ${merged[*]}"
+for b in ${bounced[@]+"${bounced[@]}"}; do say "  bounced ${b%%: *}"; done
+if [ -n "$open_pr" ]; then
+  git push --quiet -u origin "refs/heads/$train:refs/heads/$train"
+  gh pr create --base "$base" --head "$train" --title "$title" --body-file "$body"
+else
+  say "to open the pull request (or run the train again with --open-pr):"
+  echo "  git push -u origin $train"
+  echo "  gh pr create --base $base --head $train --title $(printf '%q' "$title") --body-file $body"
+fi
+[ ${#bounced[@]} -eq 0 ] || exit 1

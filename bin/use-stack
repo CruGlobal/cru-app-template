@@ -840,13 +840,8 @@ rollback) resolves the type server-side from the app's CruApplicationInfo record
 EOF
 
 if [ "$lang" = "go" ] && [ "$family" = "server" ]; then
-  cat >> "$blocks/agents" <<'EOF'
-
-Before every commit, run `make check` (`make db-up` first starts the local
-Postgres its tests need). It is the one gate: CI runs it and nothing else, and
-it ends with the line `make check: all steps passed`. Keep new packages under
-`internal/` and new programs under `cmd/<name>/`.
-EOF
+  # The gate and the agent rules: stacks/docs/agents-server-go.md.
+  cat "stacks/docs/agents-server-go.md" >> "$blocks/agents"
   # ECS has no sign-in in front of the app, so the example app is open.
   if [ "$type" = "ecs" ]; then
     cat >> "$blocks/agents" <<'EOF'

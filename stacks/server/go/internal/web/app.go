@@ -26,6 +26,7 @@ import (
 	"net/http"
 
 	"__CRU_GO_MODULE__/internal/config"
+	"__CRU_GO_MODULE__/internal/errreport"
 	"__CRU_GO_MODULE__/internal/tasks"
 )
 
@@ -43,6 +44,9 @@ type Deps struct {
 	// Flags is the feature flags (flags.go in a new app; flags_none.go in a
 	// port, which has none).
 	Flags Flags
+	// Report gets every 500 and every panic (internal/errreport). Nil
+	// reports nothing.
+	Report errreport.Reporter
 }
 
 // App is the HTTP application. Build it with New; it is an http.Handler.
@@ -51,6 +55,7 @@ type App struct {
 	tasks        *tasks.Service
 	gate         Gate
 	flags        Flags
+	report       errreport.Reporter
 	sessions     *SessionCodec
 	routes       []Route
 	handler      http.Handler
@@ -75,7 +80,10 @@ func New(d Deps) (*App, error) {
 		return nil, err
 	}
 	sum := sha256.Sum256(css)
-	a := &App{log: d.Log, tasks: d.Tasks, gate: d.Gate, flags: d.Flags, sessions: sessions, assetVersion: hex.EncodeToString(sum[:])[:12]}
+	a := &App{log: d.Log, tasks: d.Tasks, gate: d.Gate, flags: d.Flags, report: d.Report, sessions: sessions, assetVersion: hex.EncodeToString(sum[:])[:12]}
+	if a.report == nil {
+		a.report = errreport.Noop{}
+	}
 	a.routes = a.routeTable(static)
 
 	mux := http.NewServeMux()

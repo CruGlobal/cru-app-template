@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"__CRU_GO_MODULE__/internal/db"
+	"__CRU_GO_MODULE__/internal/errreport"
 )
 
 func env(pairs map[string]string) func(string) string {
@@ -50,6 +51,32 @@ func TestLoadDatabase(t *testing.T) {
 	}
 	if c.Database.URL != "postgres://x/y" || c.Database.Password != "pw" {
 		t.Fatalf("database settings: %+v", c.Database)
+	}
+}
+
+// TestLoadErrReport: the four error report variables land in ErrReport, and
+// with none of them set error reports are off.
+func TestLoadErrReport(t *testing.T) {
+	c, err := Load(env(map[string]string{
+		"DATABASE_URL":         "postgres://x/y",
+		"ROLLBAR_ACCESS_TOKEN": "test-token",
+		"ROLLBAR_ENDPOINT":     "http://127.0.0.1:9/api/1/item/",
+		"ENVIRONMENT":          "staging",
+		"GIT_SHA":              "abc123",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := errreport.Settings{Token: "test-token", Endpoint: "http://127.0.0.1:9/api/1/item/", Environment: "staging", CodeVersion: "abc123"}
+	if c.ErrReport != want {
+		t.Fatalf("error report settings: %+v, want %+v", c.ErrReport, want)
+	}
+	c, err = Load(env(map[string]string{"DATABASE_URL": "postgres://x/y"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.ErrReport.Enabled() {
+		t.Fatalf("error reports are on with no settings: %+v", c.ErrReport)
 	}
 }
 

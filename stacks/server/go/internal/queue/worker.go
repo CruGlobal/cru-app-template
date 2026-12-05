@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"__CRU_GO_MODULE__/internal/db/sqlcdb"
+	"__CRU_GO_MODULE__/internal/errreport"
 )
 
 // Handler does the work of one job. Return nil when it is done and an error
@@ -52,6 +53,9 @@ type Options struct {
 	// (default 20s). After that their contexts end, and a job that stops
 	// is put back without counting the attempt.
 	Grace time.Duration
+	// Report gets every job that fails for good and every panic in a
+	// handler (internal/errreport). Nil reports nothing.
+	Report errreport.Reporter
 }
 
 // DefaultBackoff doubles from 15 seconds and stops growing at one hour.
@@ -96,6 +100,9 @@ func NewWorker(db sqlcdb.DBTX, log *slog.Logger, o Options) *Worker {
 	}
 	if o.Grace <= 0 {
 		o.Grace = 20 * time.Second
+	}
+	if o.Report == nil {
+		o.Report = errreport.Noop{}
 	}
 	return &Worker{q: sqlcdb.New(db), log: log, o: o, handlers: map[Kind]Handler{}}
 }
@@ -212,9 +219,11 @@ func (w *Worker) runOne(ctx, jobCtx context.Context) (bool, error) {
 	closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), bookkeeping)
 	defer cancel()
 
+	reportCtx := errreport.WithJob(ctx, errreport.Job{Kind: string(job.Kind), ID: job.ID, Attempts: job.Attempts})
 	if job.Attempts > job.MaxAttempts {
 		// The claim took over a job whose last allowed attempt never
 		// reported back: its worker died or ran past the lease.
+		w.o.Report.Error(reportCtx, errors.New("queue: job failed for good: the last attempt never finished"))
 		return true, w.close(closeCtx, job, "failed", func() (int64, error) {
 			return w.q.FailJob(closeCtx, sqlcdb.FailJobParams{ID: row.ID, Attempts: row.Attempts, LastError: "the last attempt never finished: the worker stopped or ran past its lease"})
 		})
@@ -234,10 +243,17 @@ func (w *Worker) runOne(ctx, jobCtx context.Context) (bool, error) {
 		})
 	case job.Attempts >= job.MaxAttempts:
 		w.log.ErrorContext(ctx, "queue: job failed for good", "job_id", job.ID, "kind", string(job.Kind), "attempts", job.Attempts, "error", runErr.Error())
+		w.o.Report.Error(reportCtx, runErr)
 		return true, w.close(closeCtx, job, "failed", func() (int64, error) {
 			return w.q.FailJob(closeCtx, sqlcdb.FailJobParams{ID: row.ID, Attempts: row.Attempts, LastError: runErr.Error()})
 		})
 	default:
+		// A panic is a bug, so it is reported at once, not only when the
+		// job runs out of attempts.
+		var panicked *errreport.PanicError
+		if errors.As(runErr, &panicked) {
+			w.o.Report.Error(reportCtx, runErr)
+		}
 		delay := w.o.Backoff(job.Attempts)
 		w.log.WarnContext(ctx, "queue: job failed, will retry", "job_id", job.ID, "kind", string(job.Kind), "attempt", job.Attempts, "retry_in", delay.String(), "error", runErr.Error())
 		return true, w.close(closeCtx, job, "retry", func() (int64, error) {
@@ -257,7 +273,7 @@ func (w *Worker) call(jobCtx context.Context, job Job) (err error) {
 	defer cancel()
 	defer func() {
 		if rec := recover(); rec != nil {
-			err = fmt.Errorf("panic in the handler: %v", rec)
+			err = errreport.Recovered("panic in the handler", rec)
 		}
 	}()
 	return h(ctx, job)

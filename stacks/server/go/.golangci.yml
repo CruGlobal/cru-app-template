@@ -43,11 +43,19 @@ linters:
     - thelper
     - usestdlibvars
     - wastedassign
-    # Which packages may import what (the rules under settings).
+    # Which packages may import what (the rules under settings): only
+    # internal/errreport imports the Rollbar SDK, and the flag client rule.
     - depguard
   settings:
     depguard:
       rules:
+        errreport:
+          files:
+            - $all
+            - "!**/internal/errreport/*.go"
+          deny:
+            - pkg: github.com/rollbar/rollbar-go
+              desc: report errors through internal/errreport, the one place the Rollbar SDK is set up
         # The feature-flag client. bin/use-stack keeps one of these two
         # rules, by the repo's mode (.cru-mode); internal/opstest checks it
         # kept the right one.

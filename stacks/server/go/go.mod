@@ -8,6 +8,7 @@ require (
 	github.com/a-h/templ v0.3.1118
 	github.com/getkin/kin-openapi v0.153.0
 	github.com/jackc/pgx/v5 v5.12.0
+	github.com/rollbar/rollbar-go v1.4.8
 	golang.org/x/net v0.62.0
 	golang.org/x/oauth2 v0.37.0
 )

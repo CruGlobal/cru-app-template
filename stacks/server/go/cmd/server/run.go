@@ -13,6 +13,7 @@ import (
 
 	"__CRU_GO_MODULE__/internal/config"
 	"__CRU_GO_MODULE__/internal/db"
+	"__CRU_GO_MODULE__/internal/errreport"
 	"__CRU_GO_MODULE__/internal/notify"
 	"__CRU_GO_MODULE__/internal/queue"
 	"__CRU_GO_MODULE__/internal/tasks"
@@ -27,7 +28,8 @@ const usage = `usage: server [serve | worker | migrate]
 
 Settings come from the environment: APP_ENV, PORT, SESSION_SECRET,
 DATABASE_URL or DATABASE_HOST, DATABASE_NAME and DATABASE_USER, and on Cloud
-Run IAP_AUDIENCE (sign-in; serve needs it).
+Run IAP_AUDIENCE (sign-in; serve needs it). A new app also reads
+CRU_FLAGS_URL (feature flags; unset, every flag is off); a port has no flags.
 `
 
 // shutdownGrace is how long serve waits for open requests after SIGTERM.
@@ -89,6 +91,10 @@ func serve(ctx context.Context, getenv func(string) string, log *slog.Logger) er
 	if err != nil {
 		return err
 	}
+	// Error reports go to Flightdeck. Close sends what is queued before
+	// serve returns, and so before main calls os.Exit.
+	report := errreport.New(cfg.ErrReport)
+	defer report.Close()
 	// Who may use the app. newGate (gate_iap.go on Cloud Run, gate_open.go
 	// on ECS; bin/use-stack keeps one) is the one place sign-in plugs in
 	// (see web.Gate). It is built before the database is opened, so a
@@ -121,6 +127,7 @@ func serve(ctx context.Context, getenv func(string) string, log *slog.Logger) er
 		Tasks:  tasks.New(pool, notify.Log{Logger: log}),
 		Gate:   gate,
 		Flags:  fl.forWeb(),
+		Report: report,
 	})
 	if err != nil {
 		return err
@@ -138,6 +145,10 @@ func worker(ctx context.Context, getenv func(string) string, log *slog.Logger) e
 	if err != nil {
 		return err
 	}
+	// Jobs that fail for good, and panics, go to Flightdeck. Close sends
+	// what is queued before the worker returns.
+	report := errreport.New(cfg.ErrReport)
+	defer report.Close()
 	// The worker's flags poll in the background (flags.go says why). Hand
 	// fl to a job handler that needs to read a flag.
 	fl, err := newFlags(ctx, getenv, "worker", log)
@@ -154,7 +165,7 @@ func worker(ctx context.Context, getenv func(string) string, log *slog.Logger) e
 		return fmt.Errorf("db: ping: %w", err)
 	}
 
-	w := queue.NewWorker(pool, log, queue.Options{Grace: workerGrace})
+	w := queue.NewWorker(pool, log, queue.Options{Grace: workerGrace, Report: report})
 	// Every package with job handlers registers them here.
 	tasks.New(pool, notify.Log{Logger: log}).Register(w)
 
@@ -190,6 +201,10 @@ func migrate(ctx context.Context, getenv func(string) string, log *slog.Logger) 
 	if err != nil {
 		return err
 	}
+	// A failed migration stops the deploy, so it is reported too. Close
+	// sends the report before migrate returns.
+	report := errreport.New(cfg.ErrReport)
+	defer report.Close()
 	pool, err := db.Open(ctx, cfg.Database)
 	if err != nil {
 		return err
@@ -197,6 +212,7 @@ func migrate(ctx context.Context, getenv func(string) string, log *slog.Logger) 
 	defer pool.Close()
 	applied, err := db.Migrate(ctx, pool, log)
 	if err != nil {
+		report.Error(ctx, err)
 		return err
 	}
 	log.Info("migrate done", "applied", len(applied))
