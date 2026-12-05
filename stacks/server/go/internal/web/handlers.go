@@ -102,14 +102,14 @@ func (a *App) apiTasks(c *Ctx) (Response, error) {
 	return JSON(http.StatusOK, map[string][]taskJSON{"tasks": out}), nil
 }
 
-// up is GET /up, the health check: 200 when the database answers, 503 when
-// not. It needs no session and no sign-in; deploys are judged by it.
-func (a *App) up(c *Ctx) (Response, error) {
-	if a.deps.Ping != nil {
-		if err := a.deps.Ping(c.Context()); err != nil {
-			a.log.ErrorContext(c.Context(), "health check failed", "error", err.Error())
-			return JSON(http.StatusServiceUnavailable, map[string]string{"status": "unavailable"}), nil
-		}
-	}
-	return JSON(http.StatusOK, map[string]string{"status": "ok"}), nil
+// serveUp is GET /up, the liveness probe every deploy is judged by. It
+// answers 200 from the process alone: no database call, no session, no
+// sign-in. A probe that pinged the database would turn a short database
+// blip into restarted instances. serve pings the database once at start
+// instead, so a wrong setting still fails the deploy.
+func serveUp(w http.ResponseWriter, _ *http.Request) {
+	h := w.Header()
+	h.Set("Content-Type", "application/json")
+	h.Set("Cache-Control", "no-store")
+	_, _ = w.Write([]byte(`{"status":"ok"}`))
 }

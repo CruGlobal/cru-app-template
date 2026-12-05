@@ -17,7 +17,6 @@
 package web
 
 import (
-	"context"
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
@@ -41,13 +40,10 @@ type Deps struct {
 	// Gate says who sent a request (gate.go). There is no default: an app
 	// with no sign-in passes NoSignIn{} on purpose.
 	Gate Gate
-	// Ping checks the database for /up. nil means always healthy.
-	Ping func(context.Context) error
 }
 
 // App is the HTTP application. Build it with New; it is an http.Handler.
 type App struct {
-	deps         Deps
 	log          *slog.Logger
 	tasks        *tasks.Service
 	gate         Gate
@@ -75,7 +71,7 @@ func New(d Deps) (*App, error) {
 		return nil, err
 	}
 	sum := sha256.Sum256(css)
-	a := &App{deps: d, log: d.Log, tasks: d.Tasks, gate: d.Gate, sessions: sessions, assetVersion: hex.EncodeToString(sum[:])[:12]}
+	a := &App{log: d.Log, tasks: d.Tasks, gate: d.Gate, sessions: sessions, assetVersion: hex.EncodeToString(sum[:])[:12]}
 	a.routes = a.routeTable(static)
 
 	mux := http.NewServeMux()

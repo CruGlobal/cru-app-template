@@ -12,16 +12,12 @@ paths:
   /up:
     get:
       operationId: health
-      summary: Health check. Needs no sign-in.
+      summary: >-
+        The liveness probe. Needs no sign-in, and answers from the process
+        alone: it never touches the database.
       responses:
         "200":
-          description: The app is up and the database answers.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Health"
-        "503":
-          description: The database does not answer.
+          description: The process is up.
           content:
             application/json:
               schema:
@@ -59,7 +55,7 @@ components:
       properties:
         status:
           type: string
-          enum: [ok, unavailable]
+          enum: [ok]
     Task:
       type: object
       additionalProperties: false

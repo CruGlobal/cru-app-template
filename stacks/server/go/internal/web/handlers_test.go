@@ -1,15 +1,12 @@
 package web_test
 
 import (
-	"context"
-	"errors"
 	"net/http"
 	"net/url"
 	"strings"
 	"testing"
 
 	"__CRU_GO_MODULE__/internal/model"
-	"__CRU_GO_MODULE__/internal/web"
 	"__CRU_GO_MODULE__/internal/web/webtest"
 )
 
@@ -105,12 +102,17 @@ func TestUp(t *testing.T) {
 	if res := h.Get("/up"); res.Status != http.StatusOK || res.Body != `{"status":"ok"}` {
 		t.Fatalf("up: %d %s", res.Status, res.Body)
 	}
-	down := webtest.New(t, func(d *web.Deps) {
-		d.Ping = func(context.Context) error { return errors.New("database is away") }
-	})
-	res := down.Get("/up")
-	if res.Status != http.StatusServiceUnavailable || strings.Contains(res.Body, "away") {
-		t.Fatalf("up with the database down: %d %s", res.Status, res.Body)
+	if res := h.As("").Get("/up"); res.Status != http.StatusOK || res.Header.Get("Set-Cookie") != "" {
+		t.Fatalf("up with no sign-in: %d, Set-Cookie %q", res.Status, res.Header.Get("Set-Cookie"))
+	}
+	// The liveness probe never touches the database: with the pool closed,
+	// pages fail, and /up still answers 200 with the same body.
+	h.DB.Pool.Close()
+	if res := h.Get("/"); res.Status != http.StatusInternalServerError {
+		t.Fatalf("GET / with the pool closed: %d, want 500", res.Status)
+	}
+	if res := h.Get("/up"); res.Status != http.StatusOK || res.Body != `{"status":"ok"}` {
+		t.Fatalf("up with the pool closed: %d %s", res.Status, res.Body)
 	}
 }
 

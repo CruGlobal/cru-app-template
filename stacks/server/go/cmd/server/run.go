@@ -88,7 +88,6 @@ func serve(ctx context.Context, getenv func(string) string, log *slog.Logger) er
 		Log:    log,
 		Tasks:  tasks.New(pool),
 		Gate:   gate,
-		Ping:   pool.Ping,
 	})
 	if err != nil {
 		return err

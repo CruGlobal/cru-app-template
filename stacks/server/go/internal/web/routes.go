@@ -52,7 +52,7 @@ func (a *App) routeTable(static fs.FS) []Route {
 		{Method: http.MethodPost, Path: "/tasks", Kind: KindAction, Handler: a.taskCreate},
 		{Method: http.MethodPost, Path: "/tasks/{id}/complete", Kind: KindAction, Handler: a.taskComplete},
 		{Method: http.MethodGet, Path: "/api/tasks", Kind: KindAPI, Handler: a.apiTasks},
-		{Method: http.MethodGet, Path: "/up", Kind: KindAPI, Handler: a.up, Public: true},
+		{Method: http.MethodGet, Path: "/up", Kind: KindAPI, Raw: http.HandlerFunc(serveUp), Public: true},
 		{Method: http.MethodGet, Path: "/openapi.yaml", Kind: KindAsset, Raw: http.HandlerFunc(serveOpenAPI)},
 		{Method: http.MethodGet, Path: "/static/", Kind: KindAsset, Raw: http.StripPrefix("/static/", http.FileServerFS(static))},
 	}

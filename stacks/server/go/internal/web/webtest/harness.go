@@ -73,7 +73,7 @@ func (r Result) Location() string {
 }
 
 // New starts the real app on a fresh migrated database. Each option may
-// change the Deps before the app is built, for example to break Ping.
+// change the Deps before the app is built, for example to swap the Gate.
 func New(t *testing.T, options ...func(*web.Deps)) *Harness {
 	t.Helper()
 	d := testkit.NewDB(t)
@@ -83,7 +83,6 @@ func New(t *testing.T, options ...func(*web.Deps)) *Harness {
 		Log:    testkit.Logger(),
 		Tasks:  svc,
 		Gate:   gate{},
-		Ping:   d.Pool.Ping,
 	}
 	for _, option := range options {
 		option(&deps)

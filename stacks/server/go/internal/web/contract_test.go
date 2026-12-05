@@ -43,9 +43,6 @@ func TestOpenAPIContract(t *testing.T) {
 
 	h := webtest.New(t)
 	seed(t, h)
-	down := webtest.New(t, func(d *web.Deps) {
-		d.Ping = func(context.Context) error { return errors.New("down") }
-	})
 
 	documented := map[string]bool{}
 	for path, item := range doc.Paths.Map() {
@@ -76,7 +73,6 @@ func TestOpenAPIContract(t *testing.T) {
 		wantStatus int
 	}{
 		{h, "/up", http.StatusOK},
-		{down, "/up", http.StatusServiceUnavailable},
 		{h, "/api/tasks", http.StatusOK},
 		{h.As(""), "/api/tasks", http.StatusUnauthorized},
 	}
