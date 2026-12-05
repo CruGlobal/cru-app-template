@@ -43,7 +43,18 @@ linters:
     - thelper
     - usestdlibvars
     - wastedassign
+    # Only internal/errreport imports the Rollbar SDK (see settings).
+    - depguard
   settings:
+    depguard:
+      rules:
+        errreport:
+          files:
+            - $all
+            - "!**/internal/errreport/*.go"
+          deny:
+            - pkg: github.com/rollbar/rollbar-go
+              desc: report errors through internal/errreport, the one place the Rollbar SDK is set up
     exhaustive:
       # A `default:` does NOT excuse a missing case: every typed-enum switch
       # names every value, so adding a value is a compile-time-visible change.

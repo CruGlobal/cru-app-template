@@ -12,6 +12,7 @@ import (
 
 	"__CRU_GO_MODULE__/internal/config"
 	"__CRU_GO_MODULE__/internal/db"
+	"__CRU_GO_MODULE__/internal/errreport"
 	"__CRU_GO_MODULE__/internal/tasks"
 	"__CRU_GO_MODULE__/internal/web"
 )
@@ -63,6 +64,10 @@ func serve(ctx context.Context, getenv func(string) string, log *slog.Logger) er
 	if err != nil {
 		return err
 	}
+	// Error reports go to Flightdeck. Close sends what is queued before
+	// serve returns, and so before main calls os.Exit.
+	report := errreport.New(cfg.ErrReport)
+	defer report.Close()
 	// Who may use the app. This is the one place sign-in plugs in (see
 	// web.Gate).
 	// CRU:IAP
@@ -88,6 +93,7 @@ func serve(ctx context.Context, getenv func(string) string, log *slog.Logger) er
 		Log:    log,
 		Tasks:  tasks.New(pool),
 		Gate:   gate,
+		Report: report,
 	})
 	if err != nil {
 		return err

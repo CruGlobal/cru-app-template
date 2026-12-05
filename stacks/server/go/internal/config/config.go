@@ -8,6 +8,7 @@ import (
 	"fmt"
 
 	"__CRU_GO_MODULE__/internal/db"
+	"__CRU_GO_MODULE__/internal/errreport"
 )
 
 // Env is where the app runs.
@@ -36,6 +37,11 @@ type Config struct {
 	// with. Production needs at least 32 characters. Outside production an
 	// empty value gets a random one, so sessions end when the process does.
 	SessionSecret string
+	// ErrReport is ROLLBAR_ACCESS_TOKEN, ROLLBAR_ENDPOINT, ENVIRONMENT and
+	// GIT_SHA, for error reports to Flightdeck (see internal/errreport). The
+	// app's Terraform sets them; without the token and the endpoint nothing
+	// is sent.
+	ErrReport errreport.Settings
 }
 
 // Load builds a Config from getenv (os.Getenv in the binary, a map in tests).
@@ -51,6 +57,12 @@ func Load(getenv func(string) string) (Config, error) {
 			Password: getenv("DATABASE_PASSWORD"),
 		},
 		SessionSecret: getenv("SESSION_SECRET"),
+		ErrReport: errreport.Settings{
+			Token:       getenv("ROLLBAR_ACCESS_TOKEN"),
+			Endpoint:    getenv("ROLLBAR_ENDPOINT"),
+			Environment: getenv("ENVIRONMENT"),
+			CodeVersion: getenv("GIT_SHA"),
+		},
 	}
 	if c.Env == "" {
 		c.Env = Development

@@ -2,10 +2,10 @@ package web
 
 import (
 	"errors"
-	"fmt"
 	"net/http"
 	"strconv"
 
+	"__CRU_GO_MODULE__/internal/errreport"
 	"__CRU_GO_MODULE__/internal/web/views"
 )
 
@@ -66,7 +66,7 @@ func (a *App) run(h Handler, c *Ctx) (resp Response, err error) {
 			if rec == http.ErrAbortHandler { //nolint:errorlint // a sentinel compared by identity, as net/http does
 				panic(rec)
 			}
-			err = fmt.Errorf("panic in handler: %v", rec)
+			err = errreport.Recovered("panic in handler", rec)
 		}
 	}()
 	if h == nil {
@@ -85,6 +85,7 @@ func (a *App) writeError(w http.ResponseWriter, r *http.Request, kind Kind, err 
 	var he *HTTPError
 	if !errors.As(err, &he) {
 		a.log.ErrorContext(r.Context(), "request failed", "method", r.Method, "path", r.URL.Path, "error", err.Error())
+		a.report.Error(errreport.WithRequest(r.Context(), r), err)
 		he = Error(http.StatusInternalServerError, "Something went wrong")
 	}
 	var resp Response
