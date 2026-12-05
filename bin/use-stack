@@ -194,8 +194,10 @@ fi
 #                             holds. <when> is a type (ecs, cloudrun, lambda)
 #                             or a mode (new, port; needs the modes line).
 #
-# leave-out is for whole files. Lines inside a file still use the CRU:IAP and
-# CRU:ECS markers (step 2b).
+# leave-out is for whole files. The Go server stack's sign-in gate is a file
+# pair this way (gate_iap.go for Cloud Run, gate_open.go for ECS). Lines inside
+# a file still use the CRU:IAP and CRU:ECS markers (step 2b), which the other
+# languages' gates use.
 manifest="stacks/$family/$lang.manifest"
 offers_modes=0
 leave_out=()
@@ -388,7 +390,8 @@ if [ "$family" = "server" ]; then
   strip_iap
   if [ "$type" = "ecs" ]; then
     echo "→ Removing the IAP sign-in gate (ECS has no IAP in front)…"
-    rm -f .env.development.example cmd/server/iap.go
+    # The Go stack's gate files are left out by its manifest (step 1).
+    rm -f .env.development.example
     # The dependency, in whichever manifest this language has. The Gemfile's
     # line is a CRU:IAP block, so strip_iap already took it.
     case "$lang" in
@@ -747,7 +750,7 @@ if [ "$family" = "server" ]; then
       db_vars='`DATABASE_HOST`, `DATABASE_NAME` and `DATABASE_USER`'
       db_extra='' ;;
     go)
-      install_cmd='go mod download'; run_cmd='go run ./cmd/server'; entry='cmd/server/main.go'; gate_file='cmd/server/iap.go'
+      install_cmd='go mod download'; run_cmd='go run ./cmd/server'; entry='cmd/server/main.go'; gate_file='internal/signin'
       db_file='internal/db/db.go'; db_call='db.Open(ctx)'
       db_vars='`DATABASE_HOST`, `DATABASE_NAME` and `DATABASE_USER`'
       db_extra='- The pool connects lazily, so a wrong setting shows up on the first query,
@@ -806,6 +809,18 @@ Postgres its tests need). It is the one gate: CI runs it and nothing else, and
 it ends with the line `make check: all steps passed`. Keep new packages under
 `internal/` and new programs under `cmd/<name>/`.
 EOF
+  # ECS has no sign-in in front of the app, so the example app is open.
+  if [ "$type" = "ecs" ]; then
+    cat >> "$blocks/agents" <<'EOF'
+
+**This app has no sign-in.** ECS has nothing in front of the app that signs
+people in, so the example app's routes (its pages, forms and API) are open to
+anyone who can reach it, and handlers see no signed-in person.
+`cmd/server/gate_open.go` does this on purpose. Before the app holds real data,
+replace it with a real `web.Gate` (see `internal/web/gate.go`), and tell the
+user.
+EOF
+  fi
 elif [ "$lang" = "go" ]; then
   cat >> "$blocks/agents" <<'EOF'
 
@@ -1027,3 +1042,15 @@ cat <<EOF
       or deploys until that Terraform is applied.
    3. Read AGENTS.md before writing app code.
 EOF
+
+# The Go server stack's example app has pages and forms that write. On ECS it
+# has no sign-in (cmd/server/gate_open.go), so say so where it is seen.
+if [ "$type" = "ecs" ] && [ "$lang" = "go" ]; then
+  cat <<'EOF'
+
+  Warning: this app has no sign-in. ECS has nothing in front of the app that
+  signs people in, so the example app's pages, forms and API are open to
+  anyone who can reach it. Add a sign-in (a web.Gate in
+  cmd/server/gate_open.go) before the app holds real data.
+EOF
+fi

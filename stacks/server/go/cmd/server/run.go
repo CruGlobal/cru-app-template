@@ -63,15 +63,14 @@ func serve(ctx context.Context, getenv func(string) string, log *slog.Logger) er
 	if err != nil {
 		return err
 	}
-	// Who may use the app. This is the one place sign-in plugs in (see
-	// web.Gate).
-	// CRU:IAP
-	gate := iapGate{log: log}
-	// /CRU:IAP
-	// CRU:ECS // ECS has no IAP in front, so this app has no sign-in: every
-	// CRU:ECS // page and form is open to anyone who can reach it. Add a
-	// CRU:ECS // real web.Gate before the app holds real data.
-	// CRU:ECS gate := web.NoSignIn{}
+	// Who may use the app. newGate (gate_iap.go on Cloud Run, gate_open.go
+	// on ECS; bin/use-stack keeps one) is the one place sign-in plugs in
+	// (see web.Gate). It is built before the database is opened, so a
+	// sign-in setting that is wrong stops the start at once.
+	gate, err := newGate(cfg, getenv, log)
+	if err != nil {
+		return err
+	}
 	pool, err := db.Open(ctx, cfg.Database)
 	if err != nil {
 		return err

@@ -24,8 +24,8 @@ import (
 // It catches what handler tests cannot: wiring, settings, embedded files,
 // startup order and shutdown. The health route answers a stranger, and
 // SIGTERM ends the process cleanly. What a page answers a stranger depends
-// on the sign-in gate, so iap_test.go (Cloud Run) and open_test.go (ECS)
-// boot it again for that.
+// on the sign-in gate, so gate_iap_test.go (Cloud Run) and
+// gate_open_test.go (ECS) boot it again for that.
 func TestBootThenRequest(t *testing.T) {
 	bin := buildServer(t)
 	d := testkit.NewDB(t)
@@ -43,12 +43,12 @@ func TestBootThenRequest(t *testing.T) {
 func TestBootFailsWithoutTheDatabase(t *testing.T) {
 	bin := buildServer(t)
 	cmd := exec.CommandContext(t.Context(), bin)
-	cmd.Env = []string{
+	cmd.Env = append([]string{
 		"APP_ENV=production",
 		"DATABASE_URL=postgres://nobody@127.0.0.1:1/nothing?connect_timeout=2",
 		"SESSION_SECRET=boot-test-secret-boot-test-secret-0000",
 		"PORT=" + freePort(t),
-	}
+	}, gateEnv()...)
 	out, err := cmd.CombinedOutput()
 	if err == nil || !strings.Contains(string(out), "server serve: db: ping:") {
 		t.Fatalf("want a failed start that names the ping, got %v:\n%s", err, out)
@@ -66,13 +66,14 @@ func buildServer(t *testing.T) string {
 }
 
 // productionEnv is what the platform gives the container (the image sets
-// APP_ENV itself), on the test database d.
+// APP_ENV itself), on the test database d, plus the runtime's sign-in
+// settings (gateEnv, in gate_iap_test.go or gate_open_test.go).
 func productionEnv(d *testkit.DB) []string {
-	return []string{
+	return append([]string{
 		"APP_ENV=production",
 		"DATABASE_URL=" + d.URL,
 		"SESSION_SECRET=boot-test-secret-boot-test-secret-0000",
-	}
+	}, gateEnv()...)
 }
 
 // proc is one running server process.
