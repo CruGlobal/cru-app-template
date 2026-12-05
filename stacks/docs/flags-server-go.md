@@ -1,7 +1,7 @@
 The Go client, [`github.com/CruGlobal/cru-flags`](https://github.com/CruGlobal/cru-flags),
 is already wired in. `internal/flags` is the only package that imports it (the
 linter refuses it anywhere else). The rest of the app reads a flag through a
-`flags.Flags`, for example in a handler:
+`flags.Flags` (handlers through the smaller `web.Flags`), for example:
 
 ```go
 if a.flagOn(flags.ExampleTaskSummary) {

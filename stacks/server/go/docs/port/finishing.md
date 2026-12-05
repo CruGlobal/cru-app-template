@@ -49,9 +49,11 @@ they are written out here.)
    ```
 
 5. **Update the agent docs.** In `AGENTS.md`, replace the "Port rules"
-   paragraph with the template's "Feature flags are wired in" paragraph, and
-   the port note in the "Feature flags" section with the template's
-   `stacks/docs/flags-server-go.md`.
+   paragraph with the "Feature flags are wired in" paragraph (it is in the
+   template's `bin/use-stack`, in the text it writes for a new app), and the
+   port note at the end of the "Feature flags" section with the template's
+   `stacks/docs/flags-server-go.md`. Then remove `docs/port/` from the docs
+   list in `AGENTS.md`.
 
 6. **Archive this folder.** Move `docs/port/` to `docs/archive/port/`, so the
    decisions and differences stay findable.

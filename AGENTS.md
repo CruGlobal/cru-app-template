@@ -25,7 +25,7 @@ already builds and works:
 
 | language     | what it gives you                                        |
 | ------------ | -------------------------------------------------------- |
-| **go**       | a plain `net/http` server, or a Go handler on Lambda     |
+| **go**       | on ECS and Cloud Run, the full Go stack: a web app with Postgres, sign-in on Cloud Run, a job queue and agent tooling (add `--port` for a port of an existing app); on Lambda, a Go handler |
 | **nodejs**   | TypeScript on Node (Lambda bundles with esbuild)         |
 | **ruby**     | a minimal Rack app (one command upgrades it to full Rails: see `stacks/server/ruby/config.ru`); ECS and Cloud Run only |
 | **python**   | Flask; ECS and Cloud Run only                            |
@@ -41,7 +41,12 @@ already builds and works:
    - **language**: recommend **`go`**, Cru's default for new apps.
      Recommend **`nodejs`** (TypeScript) instead when the app has a browser
      front end, or needs a library that only Node has.
-2. Activate it: `bin/use-stack <ecs|cloudrun|lambda> <go|nodejs|ruby|python>`
+   - **port** (Go on ECS or Cloud Run only): ask whether this app is a port
+     of an existing app. If so, add `--port`. A port uses no feature flags.
+   - A Go app on **ECS gets no sign-in**: its example pages, forms and API are
+     open to anyone who can reach it. Tell the user, and add a sign-in before
+     the app holds real data.
+2. Activate it: `bin/use-stack <ecs|cloudrun|lambda> <go|nodejs|ruby|python> [--port]`
    That copies the stack to the repo root, writes the type into
    `.github/workflows/pipeline-v2.yml`, generates `.github/dependabot.yml` and
    `.github/workflows/ci.yml`, fills in the docs, and removes everything it no
@@ -153,6 +158,13 @@ this platform — it is what replaces the `staging` branch v2 retired. Unfinishe
 work merges to `main` **dark** behind a flag, a demo on stage is a flag flip, and
 launching is a flag flip in production.
 
+**A port is the exception.** If line 3 of this file says this repo is a port
+of an existing app (the file `.cru-mode` holds `port`), it uses no feature
+flags at all: unfinished work stays on its branch until it is done, there is
+no flag client, and the rules below do not apply until the port is finished. The stack's own
+part, at the end of this section, says what to do instead. A new app
+(`.cru-mode` holds `new`, or there is no `.cru-mode`) follows everything below.
+
 - **`CRU_FLAGS_URL` is injected by the app's Terraform module** in
   release-candidate and production. It is absent locally, in CI and in `lab` — a
   supported state meaning *every flag is off*, never a misconfiguration.
@@ -173,7 +185,7 @@ launching is a flag flip in production.
   | **nodejs** | `npm install @cruglobal/flags` | `flags.enabled("name")` — server side only |
   | **python** | `pip install cru-flags` | `flags.enabled("name")` |
   | **ruby** | `gem "cru-flags"` (in Rails it sets up Flipper for you) | `Flipper.enabled?(:name)` in Rails, `CruFlags.enabled?("name")` elsewhere |
-  | **go** | `go get github.com/CruGlobal/cru-flags` | `cruflags.Enabled("name")` |
+  | **go** | `go get github.com/CruGlobal/cru-flags` (a new Go app on ECS or Cloud Run has it wired in) | `cruflags.Enabled("name")` |
 
   All four clients live together in
   [CruGlobal/cru-flags](https://github.com/CruGlobal/cru-flags) and pass the
@@ -292,7 +304,9 @@ running where.
 check: it installs dependencies, builds / syntax-checks the app, and runs your
 tests **if there are any** (so a fresh repo stays green). Add real tests as the
 app grows — the workflow picks them up automatically, and you should then drop
-the `--if-present` / `hashFiles` guard so they're actually enforced.
+the `--if-present` / `hashFiles` guard so they're actually enforced. (A Go app
+on ECS or Cloud Run is different: its CI runs `make check` and nothing else,
+with every test always on. See the stack section above.)
 
 To *block* merges (and Dependabot auto-merge) until checks pass, mark
 **`lint-and-build`** and **Validate PR Title** required in the repo's branch
@@ -343,7 +357,7 @@ helper; after activation this section names it and says how to use it.
   `terrabloks` MCP rather than configuring cloud resources by hand.
 - **Don't build a feature-flag system.** The pipeline already has one — see
   [Feature flags](#feature-flags). Use the official client for the language and
-  flip flags with `cru application flags`.
+  flip flags with `cru application flags`. A port uses no flags at all.
 - **Track work in Flightdeck.** File work you find but aren't doing now as a
   work item, not a TODO comment, and put an item's key in the title of the pull
   request that does it. See

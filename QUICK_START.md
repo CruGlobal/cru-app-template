@@ -9,13 +9,15 @@ covers day-to-day work; this file covers the platform around it.
 This template isn't tied to a runtime or a language. Pick both:
 
 ```bash
-bin/use-stack <ecs|cloudrun|lambda> <go|nodejs|ruby|python>
+bin/use-stack <ecs|cloudrun|lambda> <go|nodejs|ruby|python> [--port]
 ```
 
 For the language, Go is Cru's default for new apps. Pick `nodejs` (TypeScript)
 when the app has a browser front end, or needs a library that only Node has.
 A Lambda function is `go` or `nodejs`; `ruby` and `python` are for ECS and
-Cloud Run.
+Cloud Run. On ECS and Cloud Run, `go` is the full Go stack (a web app on
+Postgres, a job queue, agent tooling); add `--port` when the app is a port of
+an existing app. A Go app on ECS has no sign-in.
 
 That copies the chosen stack to the repo root — a minimal app with a
 `Dockerfile`, `build.sh`, `.tool-versions`, and a dependency manifest — writes

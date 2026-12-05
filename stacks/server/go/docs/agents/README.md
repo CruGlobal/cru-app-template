@@ -33,8 +33,18 @@ next to this file carry the same rules into every task.
   `make check`, bounces a branch that breaks it, and ends with one ordinary
   pull request. A break in a package your slice did not test is yours to
   fix when the train bounces your branch.
+- Why a slice check is enough for a commit: each agent tests only what it
+  changed, and the train runs the one full `make check` on the merged tree
+  before anything reaches main. CI runs the full `make check` again on the
+  pull request.
+- `scripts/slot` keeps many checks at once from overloading the machine: the
+  test and lint steps each wait for a free slot in a pool every worktree
+  shares (`CHECK_TEST_SLOTS`, `CHECK_LINT_SLOTS`). Slot 0 is kept for the
+  train. A heartbeat line that says a step is waiting for a slot is normal.
 - `bin/check-ownership <area>` lists paths you changed outside your area
   (`ownership.txt`). `make check-slice` runs it for the worktree's area.
+- Handoff notes: one new file per task, `docs/notes/<area>/<date>-<topic>.md`
+  (`docs/notes/README.md` has the form). Never edit an older note.
 
 ## Never
 

@@ -23,6 +23,7 @@ leave-out ecs      internal/config/config_iap.go
 leave-out ecs      internal/config/config_iap_test.go
 leave-out ecs      internal/web/gate_iap_test.go
 leave-out ecs      internal/web/webtest/gate_iap.go
+leave-out ecs      docs/sign-in.md          # IAP sign-in, Cloud Run only
 leave-out cloudrun cmd/server/gate_open.go
 leave-out cloudrun cmd/server/gate_open_test.go
 leave-out cloudrun internal/web/webtest/gate_open.go

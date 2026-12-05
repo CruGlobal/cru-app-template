@@ -629,6 +629,102 @@ image_check() {
   [ "$before" = 0 ] || fail=1
 }
 
+# docs_mentions <file>...: what the Go server app's docs name, one per line,
+# as "make<TAB><file><TAB><target>" for a `make <target>` and
+# "path<TAB><file><TAB><path>" for a repo path in backticks (one with a slash
+# in it). In AGENTS.md, README.md and QUICK_START.md only the text that
+# bin/use-stack filled in (the CRU blocks) counts; the rest is the template's
+# own and is the same for every stack. Inline code may wrap across lines, so
+# each paragraph is read as one; in a fenced block, a line that starts with
+# `make` counts.
+docs_mentions() {
+  awk '
+    function flush(   rest, tok, t) {
+      rest = para
+      para = ""
+      while (match(rest, /`[^`]+`/)) {
+        tok = substr(rest, RSTART + 1, RLENGTH - 2)
+        rest = substr(rest, RSTART + RLENGTH)
+        if (tok ~ /^make [a-z][a-z0-9-]*/) {
+          t = tok
+          sub(/^make /, "", t)
+          sub(/[^a-z0-9-].*$/, "", t)
+          print "make\t" cur "\t" t
+        } else if (tok ~ /^[A-Za-z0-9_.][A-Za-z0-9_.\/-]*$/ && tok ~ /\//) {
+          print "path\t" cur "\t" tok
+        }
+      }
+    }
+    FNR == 1 {
+      flush()
+      cur = FILENAME
+      root = (FILENAME ~ /^(AGENTS|README|QUICK_START)\.md$/)
+      inblock = 0
+      fence = 0
+    }
+    root && /^<!-- CRU:[A-Z_]+ -->$/ { flush(); inblock = 1; next }
+    root && /^<!-- \/CRU:[A-Z_]+ -->$/ { flush(); inblock = 0; next }
+    root && !inblock { next }
+    /^[ \t]*```/ { flush(); fence = !fence; next }
+    fence {
+      if (match($0, /^[ \t]*make [a-z][a-z0-9-]*/)) {
+        t = substr($0, RSTART, RLENGTH)
+        sub(/^[ \t]*make /, "", t)
+        print "make\t" FILENAME "\t" t
+      }
+      next
+    }
+    /^[ \t]*$/ { flush(); next }
+    { para = para " " $0 }
+    END { flush() }
+  ' "$@"
+}
+
+# check_go_docs <work> <label> <type> <mode>: the Go server app's docs name
+# only real things. Every `make <target>` is a target of its Makefile, and
+# every repo path in backticks exists, apart from a few the docs name on
+# purpose: what bin/use-stack removed (itself, stacks/), what a check writes
+# (tmp/), module paths (github.com/...), and what the manifest leaves out for
+# this type or mode (the docs say which runtime or mode has it).
+check_go_docs() {
+  local work="$1" label="$2" type="$3" mode="$4" targets gone kind file name p g skip
+  targets=" $(sed -n 's/^\([a-z][a-z0-9-]*\):.*/\1/p' "$work/Makefile" | tr '\n' ' ') "
+  gone="$(sed 's/#.*//' "$root/stacks/server/go.manifest" |
+    awk -v t="$type" -v m="$mode" '$1 == "leave-out" && ($2 == t || $2 == m) { sub(/\/$/, "", $3); print $3 }')"
+  # shellcheck disable=SC2046 # the doc file names below hold no spaces
+  while IFS="$(printf '\t')" read -r kind file name; do
+    case "$kind" in
+      make)
+        case "$targets" in
+          *" $name "*) ;;
+          *) err "$label: $file names \`make $name\`, but the Makefile has no $name target" ;;
+        esac
+        ;;
+      path)
+        p="${name#./}"
+        p="${p%/}"
+        case "$p" in */*) ;; *) continue ;; esac # a file at the root, such as ./server
+        case "$p" in
+          bin/use-stack | bin/self-check | stacks | stacks/* | tmp | tmp/*) continue ;;
+        esac
+        case "${p%%/*}" in
+          .*) ;;
+          *.*) continue ;; # a module path, such as github.com/owner/repo
+        esac
+        skip=0
+        for g in $gone; do
+          case "$p" in "$g" | "$g"/*) skip=1 ;; esac
+        done
+        [ "$skip" = 1 ] && continue
+        if [ ! -e "$work/$p" ]; then
+          err "$label: $file names \`$name\`, which is not in the app"
+        fi
+        ;;
+    esac
+  done < <(cd "$work" && docs_mentions AGENTS.md README.md QUICK_START.md \
+             $(find docs -maxdepth 2 -name '*.md' -not -path 'docs/port/*' 2>/dev/null | LC_ALL=C sort))
+}
+
 # check_result <work> <type> <language> <mode> [<label>]: every assertion on a
 # copy that bin/use-stack activated. <mode> is new or port for a stack with
 # modes, empty for one without.
@@ -762,6 +858,7 @@ check_result() {
         err "$label: $f should have been left out"
       fi
     done
+    check_go_docs "$work" "$label" "$type" "$mode"
   fi
 
   # The Go server stack's mode: a new app has the flag client and a lint rule
@@ -798,7 +895,7 @@ check_result() {
          grep -q 'flag-client:' "$work/.golangci.yml"; then
         err "$label: a port's .golangci.yml should keep the no-flags-in-a-port rule only"
       fi
-      if ! grep -q 'Port rules' "$work/AGENTS.md" || ! grep -q 'This repo is a port, so the rest of this section' "$work/AGENTS.md"; then
+      if ! grep -q 'Port rules' "$work/AGENTS.md" || ! grep -q 'This repo is a port, so the flag rules in this section' "$work/AGENTS.md"; then
         err "$label: AGENTS.md lacks the port rules"
       fi
     fi
