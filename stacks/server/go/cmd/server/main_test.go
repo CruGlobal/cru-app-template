@@ -9,11 +9,22 @@ import (
 )
 
 func TestRunUsage(t *testing.T) {
-	for _, args := range [][]string{{"nope"}, {"serve", "extra"}} {
+	for _, args := range [][]string{{"nope"}, {"serve", "extra"}, {"worker", "extra"}} {
 		var stdout, stderr bytes.Buffer
 		code := run(t.Context(), args, func(string) string { return "" }, &stdout, &stderr)
-		if code != 2 || !strings.Contains(stderr.String(), "usage: server [serve]") {
+		if code != 2 || !strings.Contains(stderr.String(), "usage: server [serve | worker | migrate]") {
 			t.Errorf("run(%v): exit %d, stderr %q", args, code, stderr.String())
+		}
+	}
+}
+
+// Every role reads its settings first, and stops when they are missing.
+func TestRunFailsWithoutSettings(t *testing.T) {
+	for _, role := range []string{"worker", "migrate"} {
+		var stdout, stderr bytes.Buffer
+		code := run(t.Context(), []string{role}, func(string) string { return "" }, &stdout, &stderr)
+		if code != 1 || !strings.Contains(stderr.String(), "server "+role+": database is not configured") {
+			t.Errorf("server %s with no settings: exit %d, stderr %q", role, code, stderr.String())
 		}
 	}
 }

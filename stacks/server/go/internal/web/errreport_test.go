@@ -20,7 +20,7 @@ func reportingApp(t *testing.T) (*App, *errreporttest.Recorder) {
 	a, err := New(Deps{
 		Config: config.Config{Env: config.Test, SessionSecret: testSecret},
 		Log:    testkit.Logger(),
-		Tasks:  tasks.New(nil),
+		Tasks:  tasks.New(nil, nil),
 		Gate:   NoSignIn{},
 		Report: rec,
 	})

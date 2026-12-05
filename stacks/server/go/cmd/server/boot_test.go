@@ -16,22 +16,84 @@ import (
 	"testing"
 	"time"
 
+	"__CRU_GO_MODULE__/internal/notify"
+	"__CRU_GO_MODULE__/internal/tasks"
 	"__CRU_GO_MODULE__/internal/testkit"
 )
 
 // TestBootThenRequest is the boot test: build the real binary, then run it
-// as a separate process against a migrated database, the way a deploy does.
-// It catches what handler tests cannot: wiring, settings, embedded files,
-// startup order and shutdown. The health route answers a stranger, and
-// SIGTERM ends the process cleanly. What a page answers a stranger depends
-// on the sign-in gate, so iap_test.go (Cloud Run) and open_test.go (ECS)
-// boot it again for that.
+// as separate processes against an empty database, the way a deploy does:
+// `server migrate`, then `server` (serve). It catches what handler tests
+// cannot: wiring, settings, embedded files, startup order and shutdown. The
+// health route answers a stranger, and SIGTERM ends the process cleanly.
+// What a page answers a stranger depends on the sign-in gate, so
+// iap_test.go (Cloud Run) and open_test.go (ECS) boot it again for that.
 func TestBootThenRequest(t *testing.T) {
 	bin := buildServer(t)
-	d := testkit.NewDB(t)
+	d := testkit.NewEmptyDB(t)
+	if out := runMigrate(t, bin, productionEnv(d)...); !strings.Contains(out, `"msg":"migrate done","applied":2`) {
+		t.Fatalf("the first migrate must apply both migrations:\n%s", out)
+	}
+	if out := runMigrate(t, bin, productionEnv(d)...); !strings.Contains(out, `"msg":"migrate done","applied":0`) {
+		t.Fatalf("a second migrate must apply nothing:\n%s", out)
+	}
 	p := boot(t, bin, productionEnv(d)...)
 	logs := p.stop(t)
 	for _, want := range []string{`"msg":"listening"`, `"env":"production"`, `"msg":"shutting down"`} {
+		if !strings.Contains(logs, want) {
+			t.Errorf("the logs lack %s:\n%s", want, logs)
+		}
+	}
+}
+
+// TestServeNeverMigrates: the web server starts on an empty database and
+// leaves it empty. Migrations run only through `server migrate`.
+func TestServeNeverMigrates(t *testing.T) {
+	bin := buildServer(t)
+	d := testkit.NewEmptyDB(t)
+	p := boot(t, bin, productionEnv(d)...)
+	p.stop(t)
+	var tables int
+	if err := d.Pool.QueryRow(t.Context(), "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'").Scan(&tables); err != nil {
+		t.Fatal(err)
+	}
+	if tables != 0 {
+		t.Fatalf("serve created %d tables; only `server migrate` may", tables)
+	}
+}
+
+// TestBootWorker: `server worker` takes a job the web side queued and runs
+// it, answers /up while it does, and stops cleanly on SIGTERM.
+func TestBootWorker(t *testing.T) {
+	bin := buildServer(t)
+	d := testkit.NewEmptyDB(t)
+	runMigrate(t, bin, productionEnv(d)...)
+	p := bootRole(t, bin, "worker", productionEnv(d)...)
+	// What the web side does: finish a task, which queues the job.
+	svc := tasks.New(d.Pool, notify.Log{Logger: testkit.Logger()})
+	task, err := svc.Create(t.Context(), "Boot the worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Complete(t.Context(), task.ID); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		var done int
+		if err := d.Pool.QueryRow(t.Context(), "SELECT count(*) FROM jobs WHERE status = 'done'").Scan(&done); err != nil {
+			t.Fatal(err)
+		}
+		if done == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the worker did not finish the job in time\n%s", p.logs.String())
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	logs := p.stop(t)
+	for _, want := range []string{`"msg":"worker started"`, `"msg":"task completed"`, `"title":"Boot the worker"`, `"msg":"worker stopped"`} {
 		if !strings.Contains(logs, want) {
 			t.Errorf("the logs lack %s:\n%s", want, logs)
 		}
@@ -65,6 +127,19 @@ func buildServer(t *testing.T) string {
 	return bin
 }
 
+// runMigrate runs `server migrate` with exactly the environment given,
+// requires a clean exit and returns its output.
+func runMigrate(t *testing.T, bin string, env ...string) string {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), bin, "migrate")
+	cmd.Env = env
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("server migrate: %v\n%s", err, out)
+	}
+	return string(out)
+}
+
 // productionEnv is what the platform gives the container (the image sets
 // APP_ENV itself), on the test database d.
 func productionEnv(d *testkit.DB) []string {
@@ -84,13 +159,24 @@ type proc struct {
 	done   bool
 }
 
-// boot starts the server with exactly the environment given (plus PORT),
-// and waits until /up answers 200 with no sign-in.
+// boot starts the server (serve, the default role) with exactly the
+// environment given (plus PORT), and waits until /up answers 200 with no
+// sign-in.
 func boot(t *testing.T, bin string, env ...string) *proc {
+	t.Helper()
+	return bootRole(t, bin, "", env...)
+}
+
+// bootRole is boot for one role ("" is no argument, which serves).
+func bootRole(t *testing.T, bin, role string, env ...string) *proc {
 	t.Helper()
 	port := freePort(t)
 	p := &proc{base: "http://127.0.0.1:" + port, logs: &syncBuffer{}, exited: make(chan error, 1)}
-	p.cmd = exec.CommandContext(t.Context(), bin)
+	var args []string
+	if role != "" {
+		args = []string{role}
+	}
+	p.cmd = exec.CommandContext(t.Context(), bin, args...)
 	p.cmd.Env = append(env, "PORT="+port)
 	p.cmd.Stdout, p.cmd.Stderr = p.logs, p.logs
 	if err := p.cmd.Start(); err != nil {

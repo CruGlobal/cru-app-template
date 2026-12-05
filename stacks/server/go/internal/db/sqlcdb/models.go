@@ -5,10 +5,25 @@
 package sqlcdb
 
 import (
+	"encoding/json"
 	"time"
 
 	"__CRU_GO_MODULE__/internal/model"
 )
+
+type Job struct {
+	ID          int64
+	Kind        string
+	Payload     json.RawMessage
+	Status      model.JobStatus
+	Attempts    int32
+	MaxAttempts int32
+	RunAt       time.Time
+	LockedUntil *time.Time
+	LastError   string
+	CreatedAt   time.Time
+	FinishedAt  *time.Time
+}
 
 type Task struct {
 	ID          int64
