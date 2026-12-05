@@ -1,5 +1,7 @@
 cloud.google.com/go/compute/metadata v0.3.0 h1:Tz+eQXMEqDIKRsmY3cHTL6FVaynIjX2QxYC4trgAKZc=
 cloud.google.com/go/compute/metadata v0.3.0/go.mod h1:zFmK7XCadkQkj6TtorcaGlCW1hT1fIilQDwofLpJ20k=
+github.com/CruGlobal/cru-flags v0.3.0 h1:D5gwlSdhDHCJHKCgFr6muLV4e9ReEjNJtnpmBcJID/w=
+github.com/CruGlobal/cru-flags v0.3.0/go.mod h1:WlxtacY5uUPAHwHjlWv5SPqiXB9ZGYKbs2b2TT5q6Is=
 github.com/CruGlobal/cru-iap v0.2.1 h1:kzwYkVC6gyE3KUQdqG7BK/iCcwBcRpv8l9TViyP2FLQ=
 github.com/CruGlobal/cru-iap v0.2.1/go.mod h1:69zX6qnK9FgYMvl5uJFfejBMDLqvZoKimCazAL/qAp4=
 github.com/a-h/parse v0.0.42 h1:OUb8soeTG5+mRWieRyS/OyNU7Xl0+4wr4kPKKPa/WUQ=

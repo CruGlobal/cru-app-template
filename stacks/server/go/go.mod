@@ -3,6 +3,7 @@ module __CRU_GO_MODULE__
 go 1.27.4
 
 require (
+	github.com/CruGlobal/cru-flags v0.3.0
 	github.com/CruGlobal/cru-iap v0.2.1
 	github.com/a-h/templ v0.3.1118
 	github.com/getkin/kin-openapi v0.153.0

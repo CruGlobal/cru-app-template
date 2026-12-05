@@ -97,6 +97,13 @@ func serve(ctx context.Context, getenv func(string) string, log *slog.Logger) er
 	if err != nil {
 		return err
 	}
+	// Feature flags: flags.go in a new app, flags_none.go in a port, which
+	// has none (bin/use-stack keeps one).
+	fl, err := newFlags(ctx, getenv, "serve", log)
+	if err != nil {
+		return err
+	}
+	defer fl.close()
 	pool, err := db.Open(ctx, cfg.Database)
 	if err != nil {
 		return err
@@ -113,11 +120,12 @@ func serve(ctx context.Context, getenv func(string) string, log *slog.Logger) er
 		Log:    log,
 		Tasks:  tasks.New(pool, notify.Log{Logger: log}),
 		Gate:   gate,
+		Flags:  fl.forWeb(),
 	})
 	if err != nil {
 		return err
 	}
-	return listen(ctx, cfg, log, app)
+	return listen(ctx, cfg, log, fl.handler(app))
 }
 
 // worker runs the job queue until SIGTERM. It also answers GET /up on $PORT
@@ -130,6 +138,13 @@ func worker(ctx context.Context, getenv func(string) string, log *slog.Logger) e
 	if err != nil {
 		return err
 	}
+	// The worker's flags poll in the background (flags.go says why). Hand
+	// fl to a job handler that needs to read a flag.
+	fl, err := newFlags(ctx, getenv, "worker", log)
+	if err != nil {
+		return err
+	}
+	defer fl.close()
 	pool, err := db.Open(ctx, cfg.Database)
 	if err != nil {
 		return err

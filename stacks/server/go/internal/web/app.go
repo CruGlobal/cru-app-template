@@ -40,6 +40,9 @@ type Deps struct {
 	// Gate says who sent a request (gate.go). There is no default: an app
 	// with no sign-in passes NoSignIn{} on purpose.
 	Gate Gate
+	// Flags is the feature flags (flags.go in a new app; flags_none.go in a
+	// port, which has none).
+	Flags Flags
 }
 
 // App is the HTTP application. Build it with New; it is an http.Handler.
@@ -47,6 +50,7 @@ type App struct {
 	log          *slog.Logger
 	tasks        *tasks.Service
 	gate         Gate
+	flags        Flags
 	sessions     *SessionCodec
 	routes       []Route
 	handler      http.Handler
@@ -71,7 +75,7 @@ func New(d Deps) (*App, error) {
 		return nil, err
 	}
 	sum := sha256.Sum256(css)
-	a := &App{log: d.Log, tasks: d.Tasks, gate: d.Gate, sessions: sessions, assetVersion: hex.EncodeToString(sum[:])[:12]}
+	a := &App{log: d.Log, tasks: d.Tasks, gate: d.Gate, flags: d.Flags, sessions: sessions, assetVersion: hex.EncodeToString(sum[:])[:12]}
 	a.routes = a.routeTable(static)
 
 	mux := http.NewServeMux()

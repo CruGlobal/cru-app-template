@@ -43,7 +43,37 @@ linters:
     - thelper
     - usestdlibvars
     - wastedassign
+    # Which packages may import what (the rules under settings).
+    - depguard
   settings:
+    depguard:
+      rules:
+        # The feature-flag client. bin/use-stack keeps one of these two
+        # rules, by the repo's mode (.cru-mode); internal/opstest checks it
+        # kept the right one.
+        # CRU:NEW
+        # A new app: only internal/flags talks to the flag service. The rest
+        # of the app asks a flags.Flags.
+        flag-client:
+          files:
+            - $all
+            - "!**/internal/flags/*.go"
+          deny:
+            - pkg: github.com/CruGlobal/cru-flags
+              desc: only internal/flags imports the flag client; read flags through a flags.Flags
+        # /CRU:NEW
+        # CRU:PORT
+        # A port uses no feature flags (AGENTS.md): unfinished work stays on
+        # its branch until it is done.
+        no-flags-in-a-port:
+          files:
+            - $all
+          deny:
+            - pkg: github.com/CruGlobal/cru-flags
+              desc: this repo is a port, and a port uses no feature flags (AGENTS.md)
+            - pkg: __CRU_GO_MODULE__/internal/flags
+              desc: this repo is a port, and a port uses no feature flags (AGENTS.md)
+        # /CRU:PORT
     exhaustive:
       # A `default:` does NOT excuse a missing case: every typed-enum switch
       # names every value, so adding a value is a compile-time-visible change.

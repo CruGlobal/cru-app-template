@@ -40,6 +40,8 @@ type Layout struct {
 type HomePage struct {
 	Layout Layout
 	Tasks  []model.Task
+	// Summary is a line under the heading. Empty shows nothing.
+	Summary string
 }
 
 // TaskPage is one task.

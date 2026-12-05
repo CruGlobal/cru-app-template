@@ -4,6 +4,9 @@ package views
 templ Home(p HomePage) {
 	@Page(p.Layout) {
 		<h1>Tasks</h1>
+		if p.Summary != "" {
+			<p class="summary">{ p.Summary }</p>
+		}
 		<form method="post" action="/tasks">
 			<label for="title">New task</label>
 			<input id="title" name="title" type="text" required/>
