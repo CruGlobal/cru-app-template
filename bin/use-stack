@@ -252,8 +252,8 @@ if [ "$lang" = "go" ]; then
   printf '\n# The binary `go build ./cmd/%s` writes\n/%s\n' "$go_bin" "$go_bin" >> .gitignore
 fi
 
-# The template repository guards its own nightly run (it has no infrastructure).
-# Your repo doesn't need that, so drop the guard.
+# Until now the nightly build has been skipping, because there was nothing to
+# build. There is now, so drop the guard.
 awk '/>>> CRU-TEMPLATE-GUARD/{skip=1} !skip{print} /<<< CRU-TEMPLATE-GUARD/{skip=0}' \
   .github/workflows/pipeline-v2.yml > .github/workflows/pipeline-v2.yml.tmp
 mv .github/workflows/pipeline-v2.yml.tmp .github/workflows/pipeline-v2.yml
