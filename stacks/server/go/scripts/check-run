@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+# scripts/check-run <check|check-slice> <step>...: runs the steps of make
+# check or make check-slice (the Makefile passes them, in order).
+#
+# - It runs every step, even after one fails, so one run shows every
+#   problem. Each step's output goes to the screen and to
+#   tmp/check/<step>.log, and one row per step goes to tmp/check/times.tsv
+#   (<step> TAB ok|fail TAB <seconds>).
+# - It ends with a summary and one last line, the line people and scripts
+#   read (not the exit code):
+#     make check: all steps passed (<duration>)
+#     make check-slice: all steps passed (<duration>; tests of <n> of <m> packages)
+#     make check: FAILED: <steps> (<duration>; logs in tmp/check/)
+#   (after a failure make adds its own "make: *** ... Error 1" line;
+#   scripts/wait-check leaves it off)
+# - It writes the stamp the commit hook reads (scripts/check-stamp) only when
+#   every step passed and no file changed while they ran.
+# - One check at a time per worktree: a second run stops at once and names
+#   the pid of the first. The lock is <git dir>/check.lock (tmp/check.lock
+#   outside a git checkout), a folder holding the running pid; a lock whose
+#   pid is gone is stale and is taken over.
+# - make check-slice refuses to run under CI or the train (CI or
+#   CHECK_TRAIN set): they always run the full make check.
+#
+# Bash 3.2 friendly (macOS), like the rest of scripts/.
+set -uo pipefail
+
+usage() {
+  echo "usage: scripts/check-run <check|check-slice> <step>..." >&2
+  exit 2
+}
+
+name="${1:-}"
+case "$name" in
+  check | check-slice) ;;
+  *) usage ;;
+esac
+shift
+[ $# -ge 1 ] || usage
+make_cmd="${MAKE:-make}"
+
+if [ "$name" = check-slice ] && { [ -n "${CI:-}" ] || [ -n "${CHECK_TRAIN:-}" ]; }; then
+  echo "make check-slice: refused under CI and in the train; they run the full make check" >&2
+  exit 2
+fi
+
+# make runs a recipe in the Makefile's folder, the repo root.
+root="$(pwd)"
+dir="$root/tmp/check"
+
+# dur <seconds>: 42s, 3m07s.
+dur() {
+  if [ "$1" -ge 60 ]; then
+    printf '%dm%02ds' $(($1 / 60)) $(($1 % 60))
+  else
+    printf '%ds' "$1"
+  fi
+}
+
+# --- One check at a time in this worktree -------------------------------------
+gitdir="$(git rev-parse --absolute-git-dir 2>/dev/null)" || gitdir="$root/tmp"
+lock="$gitdir/check.lock"
+mkdir -p "$gitdir"
+if ! mkdir "$lock" 2>/dev/null; then
+  other="$(cat "$lock/pid" 2>/dev/null || true)"
+  if [ -z "$other" ] || kill -0 "$other" 2>/dev/null; then
+    echo "make $name: another check is running in this worktree (pid ${other:-starting}); wait for it with scripts/wait-check, do not start a second one" >&2
+    echo "(if no check is running, remove $lock)" >&2
+    exit 1
+  fi
+  echo "make $name: taking over a stale check lock (pid $other is gone)" >&2
+  rm -rf "$lock"
+  mkdir "$lock" 2>/dev/null || {
+    echo "make $name: another check took the lock first" >&2
+    exit 1
+  }
+fi
+echo $$ > "$lock/pid"
+trap 'rm -rf "$lock"' EXIT
+
+# --- The steps ----------------------------------------------------------------
+rm -rf "$dir"
+mkdir -p "$dir"
+times="$dir/times.tsv"
+: > "$times"
+start=$(date +%s)
+failed=""
+
+if ! scripts/check-stamp begin; then
+  failed="stamp"
+fi
+
+for step in "$@"; do
+  echo "== make $step"
+  printf '%s\t%s\n' "$step" "$(date +%s)" > "$dir/current"
+  s=$(date +%s)
+  CHECK_SLOT_STATE="$dir/$step.slot" "$make_cmd" --no-print-directory "$step" 2>&1 | tee "$dir/$step.log"
+  status=${PIPESTATUS[0]}
+  secs=$(($(date +%s) - s))
+  if [ "$status" -eq 0 ]; then
+    result=ok
+  else
+    result=fail
+    failed="${failed:+$failed }$step"
+  fi
+  printf '%s\t%s\t%s\n' "$step" "$result" "$secs" >> "$times"
+  echo "== make $step: $result ($(dur "$secs"))"
+done
+rm -f "$dir/current"
+
+if [ -z "$failed" ] && ! scripts/check-stamp end; then
+  failed="stamp"
+fi
+
+echo "== make $name: summary"
+while IFS="$(printf '\t')" read -r step result secs; do
+  printf '  %-4s  %-16s %s\n' "$result" "$step" "$(dur "$secs")"
+done < "$times"
+
+took="$(dur $(($(date +%s) - start)))"
+if [ -n "$failed" ]; then
+  echo "make $name: FAILED: $failed ($took; logs in tmp/check/)"
+  exit 1
+fi
+if [ "$name" = check-slice ]; then
+  counts="$(sed -n '1s/^# slice-packages: \([0-9]* of [0-9]*\) packages.*/\1/p' "$dir/slice-packages.txt" 2>/dev/null)"
+  echo "make check-slice: all steps passed ($took; tests of ${counts:-? of ?} packages)"
+else
+  echo "make check: all steps passed ($took)"
+fi

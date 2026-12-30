@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# scripts/slot <test|lint> <cmd...>: runs a command in one slot of a pool
+# shared by every worktree on this machine, so many agents checking at once
+# queue instead of loading the machine past what it can do.
+#
+# The test pool has CHECK_TEST_SLOTS slots (default 4), the lint pool
+# CHECK_LINT_SLOTS (default 3). Slot 0 of each pool is the train's: only a
+# run with CHECK_TRAIN set takes it, so the train never waits behind agents.
+# Everyone else shares slots 1 to N-1 (slot 1 when N is 1) and waits for a
+# free one. A slot is a flock on a file under CHECK_SLOT_DIR (default
+# ~/.cache/check-slots/<pool>/). The lock is held until the command ends,
+# and the kernel lets go of it when the command dies.
+#
+# The command gets CHECK_SLOT=<pool>-<n>. A lint slot also gets its own
+# TMPDIR, because golangci-lint locks a file in TMPDIR for its whole run and
+# fails a second run that shares it. When CHECK_SLOT_STATE names a file
+# (scripts/check-run sets it), the slot writes what it is doing there, for
+# scripts/wait-check's heartbeat.
+#
+# Without flock (stock macOS), it says so and runs the command with no slot.
+set -euo pipefail
+
+usage() {
+  echo "usage: scripts/slot <test|lint> <cmd...>" >&2
+  exit 2
+}
+
+pool="${1:-}"
+case "$pool" in
+  test) n="${CHECK_TEST_SLOTS:-4}" ;;
+  lint) n="${CHECK_LINT_SLOTS:-3}" ;;
+  *) usage ;;
+esac
+shift
+[ $# -ge 1 ] || usage
+case "$n" in
+  '' | *[!0-9]* | 0)
+    echo "slot: the $pool pool size must be a whole number of at least 1, not '$n'" >&2
+    exit 2
+    ;;
+esac
+
+state() {
+  if [ -n "${CHECK_SLOT_STATE:-}" ]; then printf '%s\n' "$*" > "$CHECK_SLOT_STATE"; fi
+}
+
+if ! command -v flock >/dev/null 2>&1; then
+  echo "slot: flock is not installed; running without a $pool slot" >&2
+  exec "$@"
+fi
+
+dir="${CHECK_SLOT_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/check-slots}/$pool"
+mkdir -p "$dir"
+if [ -n "${CHECK_TRAIN:-}" ]; then
+  slots=0
+elif [ "$n" -ge 2 ]; then
+  slots="$(seq 1 $((n - 1)))"
+else
+  slots=1
+fi
+
+t0=$(date +%s)
+waiting=""
+while :; do
+  for i in $slots; do
+    exec 9>> "$dir/$i"
+    if flock -n 9; then
+      waited=$(($(date +%s) - t0))
+      if [ -n "$waiting" ]; then echo "slot: got $pool slot $i after ${waited}s" >&2; fi
+      state "in $pool slot $i, waited ${waited}s"
+      export CHECK_SLOT="$pool-$i"
+      if [ "$pool" = lint ]; then
+        TMPDIR="$dir/tmp-$i"
+        mkdir -p "$TMPDIR"
+        export TMPDIR
+      fi
+      exec "$@"
+    fi
+    exec 9>&-
+  done
+  if [ -z "$waiting" ]; then
+    echo "slot: every $pool slot is busy; waiting" >&2
+    state "waiting for a $pool slot"
+    waiting=1
+  fi
+  sleep 1
+done

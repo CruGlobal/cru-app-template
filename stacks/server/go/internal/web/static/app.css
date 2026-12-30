@@ -1,0 +1,13 @@
+/* The example app's whole stylesheet. Replace it with the app's own. */
+body { font-family: system-ui, sans-serif; margin: 0; color: #1f2933; }
+header { padding: 0.75rem 1.5rem; border-bottom: 1px solid #d9e2ec; }
+main { max-width: 40rem; margin: 0 auto; padding: 1.5rem; }
+label { display: block; margin-bottom: 0.25rem; }
+input[type="text"] { padding: 0.4rem; width: 60%; }
+button { padding: 0.4rem 0.9rem; }
+li { margin: 0.4rem 0; }
+.status { color: #52606d; font-size: 0.9em; margin-left: 0.5rem; }
+.flash { padding: 0.6rem 0.9rem; border-radius: 4px; }
+.flash-notice { background: #e3f9e5; }
+.flash-alert { background: #ffe3e3; }
+.user { float: right; color: #52606d; font-size: 0.9em; }

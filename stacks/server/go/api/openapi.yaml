@@ -1,0 +1,86 @@
+openapi: 3.0.3
+info:
+  title: App API
+  version: "1"
+  description: >-
+    The JSON routes of the app. Every route of kind API in
+    internal/web/routes.go is described here, and the contract test fails
+    when the two drift apart or a real response does not match its schema.
+    Every route but /up needs sign-in when the app sits behind Google IAP
+    and answers 401 to a request without a valid IAP header.
+paths:
+  /up:
+    get:
+      operationId: health
+      summary: >-
+        The liveness probe. Needs no sign-in, and answers from the process
+        alone: it never touches the database.
+      responses:
+        "200":
+          description: The process is up.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+  /api/tasks:
+    get:
+      operationId: listTasks
+      summary: Every task, newest first.
+      responses:
+        "200":
+          description: The task list.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [tasks]
+                properties:
+                  tasks:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Task"
+        "401":
+          description: The request is not signed in.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+components:
+  schemas:
+    Health:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ok]
+    Task:
+      type: object
+      additionalProperties: false
+      required: [id, title, status, created_at, completed_at]
+      properties:
+        id:
+          type: integer
+          format: int64
+        title:
+          type: string
+          minLength: 1
+        status:
+          type: string
+          enum: [open, done]
+        created_at:
+          type: string
+          format: date-time
+        completed_at:
+          type: string
+          format: date-time
+          nullable: true
+    Error:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: string

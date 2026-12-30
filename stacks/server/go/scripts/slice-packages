@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# scripts/slice-packages [--stdin]: the packages make check-slice tests.
+#
+# make check-slice runs every step of make check on the whole tree, but the
+# tests only of the packages this prints. It prints one line
+#   # slice-packages: <n> of <m> packages
+# and then the import paths, sorted, one per line.
+#
+# The rules:
+#   1. A changed path belongs to the package whose folder is the nearest one
+#      above it, so a .sql, testdata or template file counts for its package.
+#      The root package, if there is one, takes only .go files in the root.
+#   2. Any other changed path (the Makefile, scripts/, bin/, docs/, go.mod,
+#      the Dockerfile, a file of a package that is gone) stands for
+#      internal/opstest, the package that pins the repo's own files.
+#
+# On purpose, a package that imports a changed one is not tested here. The
+# train's full make check on the merged tree is the one full run, and a break
+# it finds bounces the branch that caused it.
+#
+#   scripts/slice-packages          this tree against main (scripts/changed-files)
+#   scripts/slice-packages --stdin  reads a package table (lines of
+#                                   "<import path> <folder>", the folder
+#                                   relative to the root, "." for the root),
+#                                   a line "--", then the changed paths
+set -euo pipefail
+
+pins="internal/opstest"
+
+case "${1:-}" in
+  "") stdin="" ;;
+  --stdin) stdin=1 ;;
+  *)
+    echo "usage: scripts/slice-packages [--stdin]" >&2
+    exit 2
+    ;;
+esac
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+if [ -n "$stdin" ]; then
+  awk -v t="$work/table" -v c="$work/changed" '
+    $0 == "--" { past = 1; next }
+    !past && NF { print > t; next }
+    past && NF { print > c }
+  '
+  touch "$work/table" "$work/changed"
+else
+  cd "$(git rev-parse --show-toplevel)"
+  root="$(pwd)"
+  "${GO:-go}" list -f '{{.ImportPath}} {{.Dir}}' ./... |
+    while read -r import folder; do
+      if [ "$folder" = "$root" ]; then rel=.; else rel="${folder#"$root"/}"; fi
+      printf '%s %s\n' "$import" "$rel"
+    done > "$work/table"
+  scripts/changed-files > "$work/changed"
+fi
+
+awk -v pins="$pins" '
+  FILENAME == ARGV[1] { pkg[$2] = $1; total++; next }
+  {
+    path = $0
+    found = ""
+    if (path !~ /\//) {
+      if (path ~ /\.go$/ && ("." in pkg)) found = pkg["."]
+    } else {
+      d = path
+      while (d ~ /\//) {
+        sub(/\/[^\/]*$/, "", d)
+        if (d in pkg) { found = pkg[d]; break }
+      }
+    }
+    if (found == "" && (pins in pkg)) found = pkg[pins]
+    if (found != "") want[found] = 1
+  }
+  END {
+    n = 0
+    for (p in want) n++
+    printf "# slice-packages: %d of %d packages\n", n, total
+    fflush()
+    for (p in want) print p | "LC_ALL=C sort"
+  }
+' "$work/table" "$work/changed"

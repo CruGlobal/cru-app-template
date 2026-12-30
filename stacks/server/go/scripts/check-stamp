@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# scripts/check-stamp begin|end: the two ends of make check.
+#
+#   begin  remembers the tree make check starts on: every tracked and
+#          untracked file that git does not ignore.
+#   end    refuses if the tree changed while the checks ran. Otherwise it
+#          writes that tree's id to <git dir>/check.ok. The commit hook
+#          (.githooks/pre-commit) lets a commit through only when the tree
+#          being committed has that id.
+#
+# Outside a git checkout (a source tarball) it does nothing.
+set -euo pipefail
+
+gitdir="$(git rev-parse --absolute-git-dir 2>/dev/null)" || {
+  echo "check-stamp: not a git checkout, no stamp written"
+  exit 0
+}
+begin="$gitdir/check.begin"
+stamp="$gitdir/check.ok"
+
+# tree_id prints the id of the tree `git add -A` would commit, without
+# touching the real index.
+tree_id() {
+  local dir
+  dir="$(mktemp -d)"
+  if [ -f "$gitdir/index" ]; then cp "$gitdir/index" "$dir/index"; fi
+  GIT_INDEX_FILE="$dir/index" git add -A
+  GIT_INDEX_FILE="$dir/index" git write-tree
+  rm -rf "$dir"
+}
+
+case "${1:-}" in
+  begin)
+    rm -f "$stamp"
+    tree_id > "$begin"
+    ;;
+  end)
+    [ -f "$begin" ] || { echo "check-stamp: end without begin" >&2; exit 1; }
+    now="$(tree_id)"
+    if [ "$now" != "$(cat "$begin")" ]; then
+      echo "check-stamp: files changed while make check ran; run it again" >&2
+      exit 1
+    fi
+    rm -f "$begin"
+    echo "$now" > "$stamp"
+    ;;
+  *)
+    echo "usage: scripts/check-stamp begin|end" >&2
+    exit 2
+    ;;
+esac

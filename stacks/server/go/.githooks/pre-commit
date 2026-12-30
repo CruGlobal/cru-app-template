@@ -1,0 +1,13 @@
+#!/bin/sh
+# .githooks/pre-commit: make check writes the id of the tree it passed on
+# (every tracked and untracked file git does not ignore) to
+# <git dir>/check.ok. A commit of any other tree is refused.
+set -eu
+want="$(git write-tree)"
+stamp="$(git rev-parse --absolute-git-dir)/check.ok"
+if [ ! -f "$stamp" ] || [ "$(cat "$stamp")" != "$want" ]; then
+  echo "pre-commit: make check has not passed on exactly what you are committing." >&2
+  echo "Stage everything (git add -A; nothing unstaged or untracked may be left over)," >&2
+  echo "run make check, then commit without changing anything in between." >&2
+  exit 1
+fi

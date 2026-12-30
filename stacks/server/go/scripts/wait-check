@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+# scripts/wait-check [check-slice|check]: start your check and wait for it,
+# so you never end a turn while your own check runs.
+#
+# It starts make <target> (default check-slice) in the background, in its own
+# session so it outlives the calling shell, with its output in
+# tmp/wait-check/run.log. Then it waits in the foreground and prints one
+# heartbeat line every WAIT_CHECK_HEARTBEAT seconds (default 30): how long
+# the check has run, which step it is on, and whether that step is waiting
+# for a slot or working. When the check ends, it prints the check's summary,
+# ends with the check's own last line (make's own "*** Error" line after a
+# failure left off), and exits with the check's status.
+#
+# A shell that may only run a command for a while (an agent's tool, a CI
+# step) gets WAIT_CHECK_LIMIT seconds (default 540, under ten minutes). Then
+# it prints "still running" and exits 3 while the check goes on. Run it again
+# and it picks the same run up; it never starts a second check over a
+# running one, and it reports a run that ended in between before it starts
+# a new one.
+set -uo pipefail
+
+target="${1:-check-slice}"
+case "$target" in
+  check | check-slice) ;;
+  *)
+    echo "usage: scripts/wait-check [check-slice|check]" >&2
+    exit 2
+    ;;
+esac
+
+root="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+cd "$root" || exit 2
+dir="$root/tmp/wait-check"
+mkdir -p "$dir"
+beat="${WAIT_CHECK_HEARTBEAT:-30}"
+limit="${WAIT_CHECK_LIMIT:-540}"
+
+dur() {
+  if [ "$1" -ge 60 ]; then
+    printf '%dm%02ds' $(($1 / 60)) $(($1 % 60))
+  else
+    printf '%ds' "$1"
+  fi
+}
+
+pid=""
+alive() {
+  pid="$(cat "$dir/pid" 2>/dev/null || true)"
+  [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
+}
+
+if alive; then
+  echo "wait-check: picking up the running make $(cat "$dir/target") (pid $pid)"
+elif [ -f "$dir/status" ] && [ ! -f "$dir/reported" ]; then
+  echo "wait-check: make $(cat "$dir/target") ended since you last looked"
+else
+  rm -f "$dir/status" "$dir/reported" "$dir/run.log"
+  echo "$target" > "$dir/target"
+  date +%s > "$dir/started"
+  set -- bash -c '"$1" "$2" > "$3" 2>&1; echo $? > "$4"' wait-check \
+    "${MAKE:-make}" "$target" "$dir/run.log" "$dir/status"
+  if command -v setsid >/dev/null 2>&1; then
+    setsid "$@" < /dev/null > /dev/null 2>&1 &
+  else
+    nohup "$@" < /dev/null > /dev/null 2>&1 &
+  fi
+  echo $! > "$dir/pid"
+  echo "wait-check: started make $target (pid $!); log: tmp/wait-check/run.log"
+fi
+
+# heartbeat: one line on where the check is.
+heartbeat() {
+  local now started step since slot where=""
+  now=$(date +%s)
+  started="$(cat "$dir/started" 2>/dev/null || echo "$now")"
+  if [ -f tmp/check/current ]; then
+    IFS="$(printf '\t')" read -r step since < tmp/check/current || true
+    slot="$(cat "tmp/check/$step.slot" 2>/dev/null || true)"
+    where=", step $step ($(dur $((now - ${since:-$now})))${slot:+; $slot})"
+  fi
+  echo "wait-check: $(dur $((now - started))) so far$where"
+}
+
+waited=0
+next=$beat
+while alive; do
+  sleep 1
+  waited=$((waited + 1))
+  if [ "$waited" -ge "$next" ]; then
+    heartbeat
+    next=$((next + beat))
+  fi
+  if [ "$waited" -ge "$limit" ] && alive; then
+    echo "wait-check: still running (pid $pid); run scripts/wait-check again to keep waiting for this same run"
+    exit 3
+  fi
+done
+
+touch "$dir/reported"
+status="$(cat "$dir/status" 2>/dev/null || true)"
+if [ -z "$status" ]; then
+  echo "wait-check: the check stopped with no exit status (was it killed?); see tmp/wait-check/run.log"
+  tail -n 1 "$dir/run.log" 2>/dev/null
+  exit 1
+fi
+echo "wait-check: make $(cat "$dir/target") exited $status"
+# The summary (or the log's tail), ending with the check's own last line:
+# make's "*** ... Error" lines after a failed recipe are left off the end.
+if grep -q '^== make .*: summary$' "$dir/run.log"; then
+  sed -n '/^== make .*: summary$/,$p' "$dir/run.log"
+else
+  tail -n 5 "$dir/run.log"
+fi | awk '
+  /^make(\[[0-9]+\])?: \*\*\* / { held = held $0 "\n"; next }
+  { printf "%s", held; held = ""; print }
+'
+exit "$status"

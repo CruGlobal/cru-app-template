@@ -1,0 +1,28 @@
+package views
+
+// Home is the task list with the form that adds a task.
+templ Home(p HomePage) {
+	@Page(p.Layout) {
+		<h1>Tasks</h1>
+		if p.Summary != "" {
+			<p class="summary">{ p.Summary }</p>
+		}
+		<form method="post" action="/tasks">
+			<label for="title">New task</label>
+			<input id="title" name="title" type="text" required/>
+			<button type="submit">Add</button>
+		</form>
+		if len(p.Tasks) == 0 {
+			<p>No tasks yet.</p>
+		} else {
+			<ul>
+				for _, t := range p.Tasks {
+					<li>
+						<a href={ templ.URL(TaskPath(t.ID)) }>{ t.Title }</a>
+						<span class="status">{ StatusLabel(t.Status) }</span>
+					</li>
+				}
+			</ul>
+		}
+	}
+}

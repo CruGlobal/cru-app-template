@@ -1,0 +1,28 @@
+package views
+
+// Page is the layout every page renders inside.
+templ Page(l Layout) {
+	<!DOCTYPE html>
+	<html lang="en">
+		<head>
+			<meta charset="utf-8"/>
+			<meta name="viewport" content="width=device-width, initial-scale=1"/>
+			<title>{ l.Title }</title>
+			<link rel="stylesheet" href={ "/static/app.css?v=" + l.AssetVersion }/>
+		</head>
+		<body>
+			<header>
+				<a href="/">Home</a>
+				if l.UserEmail != "" {
+					<span class="user">{ l.UserEmail }</span>
+				}
+			</header>
+			<main>
+				for _, f := range l.Flashes {
+					<p class={ flashClass(f.Kind) } role="status">{ f.Message }</p>
+				}
+				{ children... }
+			</main>
+		</body>
+	</html>
+}

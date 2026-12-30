@@ -1,0 +1,29 @@
+# Local Postgres for development and for `make check`.
+#
+#   make db-up      start it
+#   make db-down    stop it (add `-v` by hand to wipe the data)
+#
+# The names and password are for local use only. The project takes its name
+# from this folder, and the port is DB_PORT (the Makefile's default is
+# 54329), so give a second app on the same machine its own DB_PORT in
+# .env.development.
+services:
+  db:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: app
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: app
+    ports:
+      - "127.0.0.1:${DB_PORT:-54329}:5432"
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app -d app"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  db-data:
