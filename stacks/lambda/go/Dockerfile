@@ -47,13 +47,17 @@ FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c86
 # in. The aws/lambda/app Terraform module supplies PROJECT_NAME, ENVIRONMENT
 # and the DD_* settings as function environment variables at deploy time.
 
-# distroless has no /etc/hosts, and Lambda does not add one, so "localhost" would
-# be looked up in DNS. Datadog's Go library reaches its extension on localhost,
-# and in a VPC with its own DNS that lookup can name some other machine: the
-# function then waits on it and never finishes starting.
+# Lambda mounts its own copies over these two files, and can only do that if the
+# image has them. distroless has neither. Without the localhost line, "localhost"
+# is looked up in DNS: Datadog's Go library reaches its extension there before
+# the function starts, and in a VPC the name can mean some other machine, so the
+# function waits on it and never finishes starting. Docker adds both files to any
+# container it runs, so a local run can't show that they are missing.
 COPY <<EOF /etc/hosts
 127.0.0.1 localhost
 ::1 localhost
+EOF
+COPY <<EOF /etc/resolv.conf
 EOF
 
 # Only the secrets binary. The extension's secrets-wrapper is a bash script,

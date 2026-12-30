@@ -78,9 +78,11 @@ What else is different from the Node stack:
   release that needs a newer Go means moving both Go stacks to that version.
 - **The Datadog extension is the `-alpine` build**, which is static. The plain
   one is linked to glibc and can't start on this base.
-- **The image writes its own `/etc/hosts`.** The base has none and Lambda does not
-  add one. Without it, `localhost` goes to DNS, the Datadog library can't find its
-  extension, and in a VPC the function can hang until it times out.
+- **The image writes `/etc/hosts` and an empty `/etc/resolv.conf`.** Lambda
+  mounts its own copies over them, but only if they are there, and the base has
+  neither. Without them `localhost` goes to DNS, and in a VPC the function can
+  hang at start until it times out. Docker adds both to a running container, so a
+  local run can't catch it.
 - **The base and the Datadog extension are pinned by digest.** An app's Dependabot
   opens a PR for each update, and merging it is what gets the update built.
 - **There is no Lambda emulator in the image**, so a local run mounts one. It also
