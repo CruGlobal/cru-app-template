@@ -1,6 +1,6 @@
 module __CRU_GO_MODULE__
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/CruGlobal/cru-flags v0.3.0

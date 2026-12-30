@@ -6,7 +6,7 @@
 # GO_VERSION set by build.sh from .tool-versions, the one Go version source.
 # internal/opstest fails when the default here differs, so the image is
 # always built with the Go the tests ran on.
-ARG GO_VERSION=1.27.4
+ARG GO_VERSION=1.27.5
 
 # ---- build ------------------------------------------------------------------
 # The generated code (templ views, sqlc queries) is committed and make check

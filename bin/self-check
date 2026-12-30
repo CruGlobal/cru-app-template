@@ -980,8 +980,10 @@ check_result() {
             exit 1
           fi
           if [ "$type" = "lambda" ]; then
+            # `tool` also builds the image's secrets binary, at the version
+            # go.mod pins, as the app's own CI does.
             # shellcheck disable=SC2086 # $tags is empty or two words
-            go_pinned . build $tags ./... || exit 1
+            go_pinned . build $tags ./... tool || exit 1
             # shellcheck disable=SC2086
             go_pinned . test $tags ./...
           else

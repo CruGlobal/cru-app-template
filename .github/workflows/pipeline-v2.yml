@@ -32,13 +32,38 @@ on:
 permissions: {}
 
 jobs:
+  # >>> CRU-TEMPLATE-GUARD (bin/use-stack removes this block on activation)
+  # There is nothing to build until bin/use-stack has picked a stack, so until
+  # then the nightly run skips instead of failing every night. A run started by
+  # hand still goes ahead and fails, so nobody mistakes a skip for a build.
+  # Harmless if it survives into your repo: it reads the type this file really
+  # passes to the build, so a type set by hand builds every night as usual.
+  stack:
+    name: Look for a stack
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      picked: ${{ steps.type.outputs.picked }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: type
+        run: |
+          if grep -qE '^ +type: __' .github/workflows/pipeline-v2.yml; then
+            echo "::notice title=No stack picked yet::There is nothing to build until bin/use-stack has run. See AGENTS.md."
+            echo "picked=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "picked=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  # <<< CRU-TEMPLATE-GUARD
   build:
     name: Build candidate
     # >>> CRU-TEMPLATE-GUARD (bin/use-stack removes this block on activation)
-    # The template repository itself has no provisioned infrastructure, so its
-    # own nightly run must no-op instead of failing every night. Harmless if it
-    # survives into your repo — your repository name is not the template's.
-    if: github.repository != 'CruGlobal/cru-app-template'
+    needs: stack
+    if: needs.stack.outputs.picked == 'true' || github.event_name != 'schedule'
     # <<< CRU-TEMPLATE-GUARD
     uses: CruGlobal/.github/.github/workflows/build-candidate.yml@v2
     # build-candidate's provider job authenticates to the cloud via OIDC (AWS

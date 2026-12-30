@@ -108,9 +108,10 @@ jobs:
       # which the self-check below runs on the ecs and cloudrun results.
 
       # The Lambda image builds with -tags lambda.norpc, so build, test and lint
-      # that code (the stack's .golangci.yml sets the tag for the linter).
+      # that code (the stack's .golangci.yml sets the tag for the linter). It also
+      # builds the secrets binary go.mod names as a tool, so build that too.
       - name: Go Lambda stack lint
-        uses: golangci/golangci-lint-action@v9
+        uses: golangci/golangci-lint-action@v10
         with:
           version: ${{ steps.lintver.outputs.lambda }}
           working-directory: stacks/lambda/go
@@ -119,7 +120,7 @@ jobs:
         working-directory: stacks/lambda/go
         run: |
           go mod tidy -diff
-          go build -tags lambda.norpc ./...
+          go build -tags lambda.norpc ./... tool
           go test -tags lambda.norpc -race ./...
 
       # The real check: activate every combo in a throwaway copy and assert the

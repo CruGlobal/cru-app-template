@@ -1,7 +1,12 @@
 // Command handler is a minimal Cru Lambda function: it is invoked by an event
 // (API Gateway, SQS, an EventBridge schedule, and so on), not a web server
-// with a port. The Dockerfile builds it as the bootstrap binary that Lambda's
-// OS-only runtime runs.
+// with a port. The Dockerfile builds it as /var/task/bootstrap. The image's
+// entry point, `secrets exec`, loads the app's secrets into the environment and
+// then becomes this program.
+//
+// Lambda starts it with one argument, the function's image command from
+// Terraform, and it ignores that. If you add flags, keep ignoring extra
+// arguments, or the function won't start.
 //
 // Grow it into whatever the app needs: read the event, do work, return a
 // result. Keep a fast, successful return: that's what the platform invokes and
@@ -30,8 +35,8 @@ func main() {
 	log.SetOutput(os.Stdout)
 
 	// The Datadog wrapper sends enhanced metrics and a trace for every call to
-	// the Datadog extension the Dockerfile copies into /opt. Keep it around
-	// the handler.
+	// the Datadog extension the Dockerfile copies into /opt/extensions. Keep it
+	// around the handler.
 	lambda.Start(ddlambda.WrapFunction(handle, nil))
 }
 

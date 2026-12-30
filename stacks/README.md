@@ -26,7 +26,7 @@ There are two *shapes* of app here, not three:
 - **A handler** invoked by an event, with no port and no health URL. That's
   **Lambda**: `stacks/lambda/<language>/`. It needs its own scaffold because
   the base image, the entry point, and Cru's Lambda wiring (the
-  secrets-lambda-extension wrapper, the DataDog lambda-extension) are all
+  secrets-lambda-extension, the DataDog lambda-extension) are all
   different.
 
 The three predecessor templates (`cru-app-ecs-template`,
@@ -43,36 +43,51 @@ Registry, the Lambda-specific `--provenance=false`, and so on). Everything
 from the app's `CruApplicationInfo` record, which is why those workflows are
 type-agnostic and this repo ships one pipeline for all three types.
 
-## How the Go Lambda gets its secrets
+## The Go Lambda image
 
 The Node Lambda stack runs on a managed runtime. Its image sets
 `AWS_LAMBDA_EXEC_WRAPPER` to the secrets-lambda-extension's `secrets-wrapper`,
-and the runtime starts it before the function. A Go function
-runs on Lambda's OS-only runtime (`provided.al2023`), which ignores that
-variable. So `stacks/lambda/go/` starts the wrapper from the image instead:
+and the runtime starts it before the function. A Go binary needs no runtime and
+no OS, so `stacks/lambda/go/` runs on `distroless/static`, the same base as the
+Go server stack. There are no OS packages with code in them to patch or for a
+scanner to flag, and no shell. `secrets-wrapper` is a bash script, so the image
+uses the extension's `secrets exec` instead:
 
 ```dockerfile
-ENTRYPOINT ["/opt/secrets-lambda-extension/secrets-wrapper", "/lambda-entrypoint.sh"]
+ENTRYPOINT ["/opt/secrets-lambda-extension/bin/secrets", "exec", "--", "/var/task/bootstrap"]
 CMD ["bootstrap"]
 ```
 
-The wrapper reads the app's SSM parameters into the environment, the same ones
-the Node stack gets, then runs the base image's own entry point. That runs
-`/var/runtime/bootstrap`, which runs the Go binary at `/var/task/bootstrap`. If
-the wrapper can't read the parameters, it exits and the function fails to
-start, as in the Node stack. If the image is changed so the wrapper never runs,
-the function starts without its secrets; the errors example
+`secrets exec` reads the app's SSM parameters into the environment, the same ones
+the Node stack gets, then becomes the Go binary. If it can't read them, it exits
+and the function fails to start, as in the Node stack. If the image is changed so
+it never runs, the function starts without its secrets; the errors example
 (`stacks/docs/errors-lambda-go.md`) logs an error at start when
 `ROLLBAR_ENDPOINT` is set but `ROLLBAR_ACCESS_TOKEN` is not, which is how that
 shows up.
 
-`CMD` matters only on your machine. The base image's entry point passes it on as
-`_HANDLER`, which the Go binary ignores, and the `aws/lambda/app` Terraform
-module sets its own command on the function anyway.
+The `aws/lambda/app` Terraform module sets its own command on the function, which
+replaces `CMD`. Either way it reaches the Go binary as an argument, and the
+binary ignores it.
 
-Under the Runtime Interface Emulator, the Datadog extension never finishes an
-invocation, so a local run hides `/opt/extensions` (the README of an activated
-app shows the commands).
+What else is different from the Node stack:
+
+- **The secrets binary is built from source**, from the `tool` line in `go.mod`,
+  so it gets the app's Go version and AWS SDK. To move it:
+  `go get -tool github.com/CruGlobal/secrets-lambda-extension@<version>`. A
+  release that needs a newer Go means moving both Go stacks to that version.
+- **The Datadog extension is the `-alpine` build**, which is static. The plain
+  one is linked to glibc and can't start on this base.
+- **The image writes `/etc/hosts` and an empty `/etc/resolv.conf`.** Lambda
+  mounts its own copies over them, but only if they are there, and the base has
+  neither. Without them `localhost` goes to DNS, and in a VPC the function can
+  hang at start until it times out. Docker adds both to a running container, so a
+  local run can't catch it.
+- **The base and the Datadog extension are pinned by digest.** An app's Dependabot
+  opens a PR for each update, and merging it is what gets the update built.
+- **There is no Lambda emulator in the image**, so a local run mounts one. It also
+  hides `/opt/extensions`, because under the emulator the Datadog extension never
+  finishes an invocation. The README of an activated app shows the commands.
 
 ## What every stack contains
 

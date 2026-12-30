@@ -58,7 +58,8 @@ After that, the root holds a normal app — build on it.
 <!-- CRU:STACK -->
 **No stack is activated yet** — `stacks/` and `bin/use-stack` are still here, so
 step 2 above hasn't run. Do that first; this section then describes the
-activated stack and its run commands.
+activated stack and its run commands. Until then the nightly build skips, and a
+build started by hand fails, because there is nothing to build.
 <!-- /CRU:STACK -->
 
 ## Project layout (after activation)

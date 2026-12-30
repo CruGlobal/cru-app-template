@@ -126,10 +126,14 @@ if [ "$family" = "lambda" ] && { [ "$lang" = "ruby" ] || [ "$lang" = "python" ];
 fi
 
 # The Go Lambda builds with the lambda.norpc tag (see its Dockerfile), so its CI
-# builds and tests with it too.
+# builds and tests with it too. `tool` also builds the image's secrets binary, at
+# the version go.mod pins, so an update that breaks it fails the PR and not the
+# nightly image build.
 go_tags=""
+go_tool=""
 if [ "$family" = "lambda" ] && [ "$lang" = "go" ]; then
   go_tags="-tags lambda.norpc "
+  go_tool=" tool"
 fi
 
 # Go names its module after the repository, the way `go mod init` would in a
@@ -476,13 +480,27 @@ if [ "$lang" = "go" ]; then
   printf '\n# The binary `go build ./cmd/%s` writes\n/%s\n' "$go_bin" "$go_bin" >> .gitignore
 fi
 
-# The template repository guards its own nightly run (it has no infrastructure).
-# Your repo doesn't need that, so drop the guard.
+# Until now the nightly build has been skipping, because there was nothing to
+# build. There is now, so drop the guard.
 awk '/>>> CRU-TEMPLATE-GUARD/{skip=1} !skip{print} /<<< CRU-TEMPLATE-GUARD/{skip=0}' \
   .github/workflows/pipeline-v2.yml > .github/workflows/pipeline-v2.yml.tmp
 mv .github/workflows/pipeline-v2.yml.tmp .github/workflows/pipeline-v2.yml
 
 # --- 3. Dependency updates for the activated language ------------------------
+
+# Dependabot updates only the modules an app imports. The Go Lambda also builds
+# its secrets binary from a go.mod `tool` line, which go.mod marks
+# `// indirect`, so allow that one by name.
+dependabot_allow=""
+if [ "$family" = "lambda" ] && [ "$lang" = "go" ]; then
+  dependabot_allow='
+    allow:
+      # The default: the modules this app imports.
+      - dependency-type: "direct"
+      # The secrets binary the Dockerfile builds from the `tool` line in go.mod.
+      - dependency-name: "github.com/CruGlobal/secrets-lambda-extension"
+        dependency-type: "all"'
+fi
 
 echo "→ Writing .github/dependabot.yml for $lang ($eco)…"
 mkdir -p .github
@@ -502,7 +520,7 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 5$dependabot_allow
     groups:
       $eco-dependencies:
         patterns:
@@ -726,12 +744,13 @@ YAML
         with:
           version: ${{ steps.lintver.outputs.version }}
       - name: Build
-        run: go build __CRU_GO_TAGS__./...
+        run: go build __CRU_GO_TAGS__./...__CRU_GO_TOOL__
       - name: Test
         run: go test __CRU_GO_TAGS__-race ./...
 YAML
       } > .github/workflows/ci.yml
-      sed -e "s|__CRU_GO_TAGS__|$go_tags|g" .github/workflows/ci.yml > .github/workflows/ci.yml.use-stack.tmp
+      sed -e "s|__CRU_GO_TAGS__|$go_tags|g" -e "s|__CRU_GO_TOOL__|$go_tool|g" \
+        .github/workflows/ci.yml > .github/workflows/ci.yml.use-stack.tmp
       mv .github/workflows/ci.yml.use-stack.tmp .github/workflows/ci.yml
     fi
     ;;
@@ -947,24 +966,44 @@ EOF
   mv "$blocks/agents.tmp" "$blocks/agents"
 fi
 
-# A Go function runs on Lambda's OS-only runtime, which has no exec wrapper, so
-# its image starts the secrets wrapper itself. Say so where people look, with
-# the way to call the image locally.
+# A Go function's image has no shell and starts its own secrets step. Say so
+# where people look, with the way to call the image locally.
 if [ "$family" = "lambda" ] && [ "$lang" = "go" ]; then
   cat > "$blocks/lambda_go" <<'EOF'
 
-The image runs `cmd/handler` as `bootstrap` on Lambda's OS-only runtime. That
-runtime has no exec wrapper, so the image's `ENTRYPOINT` starts the secrets
-wrapper itself: it puts the app's secrets into the environment, then starts the
-function. Keep that line, or the function starts without its secrets.
+The image runs `cmd/handler` as `/var/task/bootstrap` on Google's distroless
+`static-debian13:nonroot` base, which has no shell, no package manager and no C
+library. Four things in the Dockerfile to leave as they are:
 
-To call the built image on your machine, skip the secrets wrapper and the
-Datadog extension, which both need the real AWS environment:
+- **The `ENTRYPOINT`.** `secrets exec` puts the app's secrets into the
+  environment, then becomes the function. Without that line the function starts
+  with no secrets.
+- **The `-alpine` in the Datadog tag.** The plain tag needs a C library, can't
+  start here, and then the function can't start either.
+- **The digests on the two `FROM` images.** Dependabot opens a PR when there is a
+  newer one. Merge those PRs: they are how security fixes reach the image.
+- **No scripts in the last stage.** With no shell there is no `RUN`, no wrapper
+  script, and no `docker run --entrypoint sh` to look around.
+
+To call the built image on your machine, use AWS's Lambda emulator. The image
+doesn't have one, so mount it in. This starts the function directly and hides
+the Datadog extension, because the secrets step and the extension both need the
+real AWS environment:
 
 ```sh
+# Once: download the emulator. Keep it in your home folder, because Docker on a
+# Mac may not share other folders with containers.
+mkdir -p ~/.aws-lambda-rie
+curl -Lo ~/.aws-lambda-rie/aws-lambda-rie \
+  https://github.com/aws/aws-lambda-runtime-interface-emulator/releases/latest/download/aws-lambda-rie-x86_64
+chmod +x ~/.aws-lambda-rie/aws-lambda-rie
+
 DOCKER_ARGS="--load -t my-function" ./build.sh
-docker run --rm -p 9000:8080 --entrypoint /lambda-entrypoint.sh \
-  --tmpfs /opt/extensions my-function bootstrap
+docker run --rm --platform linux/amd64 -p 9000:8080 \
+  -v ~/.aws-lambda-rie:/aws-lambda --tmpfs /opt/extensions \
+  --entrypoint /aws-lambda/aws-lambda-rie my-function /var/task/bootstrap bootstrap
+
+# In another terminal:
 curl -XPOST localhost:9000/2015-03-31/functions/function/invocations -d '{}'
 ```
 EOF

@@ -20,8 +20,8 @@ import (
 func setupErrorReporting() {
 	token, endpoint := os.Getenv("ROLLBAR_ACCESS_TOKEN"), os.Getenv("ROLLBAR_ENDPOINT")
 	// The Terraform module sets ROLLBAR_ENDPOINT on the function, but the token
-	// only arrives through the secrets wrapper. An endpoint with no token means
-	// the wrapper didn't run, or found no token, so say so loudly.
+	// only arrives through `secrets exec`, the image's entry point. An endpoint
+	// with no token means it didn't run, or found no token, so say so loudly.
 	if endpoint != "" && token == "" {
 		slog.Error("ROLLBAR_ENDPOINT is set but ROLLBAR_ACCESS_TOKEN is not; " +
 			"the function may be running without its secrets")
@@ -76,7 +76,7 @@ func flushErrors(limit time.Duration) {
 
 Then, in `cmd/handler/main.go`:
 
-- call `setupErrorReporting()` before `lambda.Start`. The secrets wrapper has
+- call `setupErrorReporting()` before `lambda.Start`. The image's entry point has
   already put `ROLLBAR_ACCESS_TOKEN` in the environment by then. If it hasn't,
   the function logs an error at start, because then it has none of its
   secrets;
