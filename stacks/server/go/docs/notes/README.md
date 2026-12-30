@@ -30,7 +30,7 @@ What is left, as small numbered tasks:
 Choices made, and why:
 - ...
 
-make check-slice: all steps passed (<duration>; tests of <n> of <m> packages)
+bin/task check-slice: all steps passed (<duration>; tests of <n> of <m> packages)
 ```
 
 Keep it short: the reader has a small budget. Say what is true now, not the

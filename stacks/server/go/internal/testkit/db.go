@@ -3,7 +3,7 @@
 //
 // Point TEST_DATABASE_URL at a Postgres server where the user may CREATE
 // DATABASE (the database in the URL is only used to issue CREATE and DROP).
-// `make check` sets it to the docker compose server. When it is unset the
+// `bin/task check` sets it to the docker compose server. When it is unset the
 // test skips, unless CI is set, in which case it fails: CI must never skip
 // the database tests without saying so.
 //
@@ -84,7 +84,7 @@ func ServerURL(tb testing.TB) string {
 		if os.Getenv("CI") != "" {
 			tb.Fatalf("testkit: %s must be set when CI is set", EnvURL)
 		}
-		tb.Skipf("testkit: %s is not set; skipping a database test (make check sets it)", EnvURL)
+		tb.Skipf("testkit: %s is not set; skipping a database test (bin/task check sets it)", EnvURL)
 	}
 	return u
 }

@@ -307,7 +307,7 @@ check: it installs dependencies, builds / syntax-checks the app, and runs your
 tests **if there are any** (so a fresh repo stays green). Add real tests as the
 app grows — the workflow picks them up automatically, and you should then drop
 the `--if-present` / `hashFiles` guard so they're actually enforced. (A Go app
-on ECS or Cloud Run is different: its CI runs `make check` and nothing else,
+on ECS or Cloud Run is different: its CI runs `bin/task check` and nothing else,
 with every test always on. See the stack section above.)
 
 To *block* merges (and Dependabot auto-merge) until checks pass, mark

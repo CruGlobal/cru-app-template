@@ -1,8 +1,8 @@
 
-`make check` is the one gate: CI runs it and nothing else (`make db-up` first
-starts the local Postgres its tests need). It runs every step even after one
-fails, keeps each step's log in `tmp/check/`, and ends with the line
-`make check: all steps passed (<duration>)`. Keep new packages under
+`bin/task check` is the one gate: CI runs it and nothing else (`bin/task db-up`
+first starts the local Postgres its tests need). It runs every step even after
+one fails, keeps each step's log in `tmp/check/`, and ends with the line
+`bin/task check: all steps passed (<duration>)`. Keep new packages under
 `internal/` and new programs under `cmd/<name>/`.
 
 New here? `docs/first-hour.md` goes from a fresh copy to a green commit, step
@@ -10,20 +10,22 @@ by step.
 
 ### Commands
 
-Only Go and Docker need installing. Every other tool is pinned in `go.mod`
+Only Go and Docker need installing. The commands are tasks in `Taskfile.yml`,
+and `bin/task` runs them with the version of [Task](https://taskfile.dev) it
+pins (`bin/task --list` names them all). Every other tool is pinned in `go.mod`
 (templ) or `tools/go.mod` (sqlc, golangci-lint, nilaway, govulncheck) and runs
 through `go tool`.
 
 | Command | What it does |
 | --- | --- |
-| `make db-up` | Starts the local Postgres in Docker, on port 54329. `make db-down` stops it. |
-| `make migrate` | Applies the migrations to the local database. The server never migrates by itself. |
-| `make run` | The web app on <http://localhost:8080>, on the local database. |
-| `make worker` | The job queue worker, next to `make run`. |
-| `make generate` | Regenerates the templ views and the sqlc queries. Run it after you change a `.templ` file, a query or a migration, and commit what it writes. |
-| `make check-slice` | The gate for a commit on your own branch (see below). `scripts/wait-check` runs it for you. |
-| `make check` | The full gate, as CI runs it. |
-| `make build`, `make image` | The binary as `./server`, and the container image the way the pipeline builds it. |
+| `bin/task db-up` | Starts the local Postgres in Docker, on port 54329. `bin/task db-down` stops it. |
+| `bin/task migrate` | Applies the migrations to the local database. The server never migrates by itself. |
+| `bin/task run` | The web app on <http://localhost:8080>, on the local database. |
+| `bin/task worker` | The job queue worker, next to `bin/task run`. |
+| `bin/task generate` | Regenerates the templ views and the sqlc queries. Run it after you change a `.templ` file, a query or a migration, and commit what it writes. |
+| `bin/task check-slice` | The gate for a commit on your own branch (see below). `scripts/wait-check` runs it for you. |
+| `bin/task check` | The full gate, as CI runs it. |
+| `bin/task build`, `bin/task image` | The binary as `./server`, and the container image the way the pipeline builds it. |
 
 ### What is where
 
@@ -57,7 +59,7 @@ something real to test. Replace it as the real app arrives.
 - **Typed everything.** templ for HTML, sqlc for SQL (never a query string
   built by hand), typed status values with switches that name every value.
   Generated code (`*_templ.go`, `internal/db/sqlcdb`) is committed and
-  changed only by `make generate`.
+  changed only by `bin/task generate`.
 - **Only `internal/config` reads settings.** Every setting comes from the
   environment at run time; never bake one into the image.
 - **Handlers return `(web.Response, error)`.** Return `web.Error(status,
@@ -105,16 +107,16 @@ the full rules and the brief templates (`brief-common.md`, `brief-task.md`,
   it reports `ready <branch> <sha>` with the gate's last line and stops. The
   next task goes to a fresh agent.
 - **Before a commit on your branch, run `scripts/wait-check`.** It starts
-  `make check-slice` (every step on the whole tree, but the tests only of the
+  `bin/task check-slice` (every step on the whole tree, but the tests only of the
   packages you changed) and waits for it with a heartbeat line every 30
   seconds. Never end a turn while your own check runs; if it stops at its
   time limit, run it again and it picks the same run up. One check at a time
   per worktree.
 - **Read the gate's last line**, not an exit code:
-  `make check-slice: all steps passed (<duration>; tests of <n> of <m> packages)`.
+  `bin/task check-slice: all steps passed (<duration>; tests of <n> of <m> packages)`.
   The commit hook lets through only the tree the check passed on.
 - **`bin/train <branch>...`** lands ready branches as one ordinary pull
-  request: it merges them one by one, runs the one full `make check` on the
+  request: it merges them one by one, runs the one full `bin/task check` on the
   merged tree, bounces a branch that breaks it, and never pushes to main. A
   break in a package your slice did not test is yours to fix when the train
   bounces your branch.

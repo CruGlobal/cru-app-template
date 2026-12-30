@@ -668,7 +668,7 @@ YAML
     ;;
   go)
     if [ "$family" = "server" ]; then
-      # The Go server stack has one gate, `make check`, and CI runs it and
+      # The Go server stack has one gate, `bin/task check`, and CI runs it and
       # nothing else (internal/opstest pins this file). Its tests need a
       # Postgres where they may create databases; with CI set, a database
       # test fails instead of skipping when there is none.
@@ -679,9 +679,9 @@ name: CI
 # merges, and Dependabot auto-merge, on it. Don't rename the job without
 # updating the ruleset, or merges block on a check that never reports.
 #
-# CI runs `make check` and nothing else. It is the same command a person or an
-# agent runs before a commit, so "green locally" and "green in CI" mean the
-# same thing. Add a step to the Makefile, never here.
+# CI runs `bin/task check` and nothing else. It is the same command a person
+# or an agent runs before a commit, so "green locally" and "green in CI" mean
+# the same thing. Add a step to Taskfile.yml, never here.
 on:
   pull_request:
 
@@ -719,15 +719,17 @@ jobs:
         with:
           persist-credentials: false
       # The Go release .tool-versions names, with modules and builds cached
-      # on both go.sum files (the dev tools live in tools/go.mod).
+      # on both go.sum files (the dev tools live in tools/go.mod) and on
+      # bin/task, which pins Task.
       - uses: actions/setup-go@v7
         with:
           go-version-file: .tool-versions
           cache-dependency-path: |
             go.sum
             tools/go.sum
-      - name: make check
-        run: make check
+            bin/task
+      - name: bin/task check
+        run: bin/task check
 YAML
     else
       # Go tests always run: a Go stack ships with tests, and `go test` passes
@@ -818,10 +820,10 @@ if [ "$family" = "server" ]; then
       db_vars='`DATABASE_HOST`, `DATABASE_NAME` and `DATABASE_USER`'
       db_extra='' ;;
     go)
-      # Go and Docker are the only installs: `make db-up` starts the local
-      # Postgres, `make migrate` makes the tables, and `make run` serves on
-      # it (the server never migrates by itself).
-      install_cmd='make db-up && make migrate'; run_cmd='make run'; entry='cmd/server'; gate_file='internal/signin'
+      # Go and Docker are the only installs: `bin/task db-up` starts the local
+      # Postgres, `bin/task migrate` makes the tables, and `bin/task run` serves
+      # on it (the server never migrates by itself).
+      install_cmd='bin/task db-up && bin/task migrate'; run_cmd='bin/task run'; entry='cmd/server'; gate_file='internal/signin'
       db_file='internal/db/db.go'; db_call='db.Open(ctx, cfg.Database)'
       db_vars='`DATABASE_HOST`, `DATABASE_NAME` and `DATABASE_USER`'
       db_extra='- Each role pings the database once at start, so a wrong setting stops the
@@ -946,7 +948,7 @@ EOF
 - **No feature flags.** There is no flag client, and the linter refuses
   `github.com/CruGlobal/cru-flags` and an `internal/flags` package. No on/off
   environment variable for a feature, and no config table of switches.
-  Unfinished work stays on its branch until it passes `make check` and review.
+  Unfinished work stays on its branch until it passes `bin/task check` and review.
 - **Write it down.** A deliberate difference from the old app is one line in
   `docs/port/differences.md`; a decision goes in `docs/port/decisions.md`; the
   order of the work is `docs/port/work-plan.md`.

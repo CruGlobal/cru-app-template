@@ -5,7 +5,7 @@
 # untracked files git does not ignore. Paths are relative to the repo root.
 #
 # main is the local branch main, else origin/main. CHECK_BASE names another
-# ref to compare with. make check-slice (scripts/slice-packages) and
+# ref to compare with. bin/task check-slice (scripts/slice-packages) and
 # bin/check-ownership read it.
 set -euo pipefail
 

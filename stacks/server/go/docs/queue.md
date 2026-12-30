@@ -42,8 +42,8 @@ A new package with jobs adds one line to `worker` in `cmd/server/run.go`: its
 ## Run it
 
 ```sh
-make worker      # on your machine, next to make run (it answers /up on 8081)
-/server worker   # in the image: a second service, see docs/roles.md
+bin/task worker   # on your machine, next to bin/task run (/up is on 8081)
+/server worker    # in the image: a second service, see docs/roles.md
 ```
 
 ## How it behaves

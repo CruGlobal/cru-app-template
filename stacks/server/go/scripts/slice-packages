@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# scripts/slice-packages [--stdin]: the packages make check-slice tests.
+# scripts/slice-packages [--stdin]: the packages bin/task check-slice tests.
 #
-# make check-slice runs every step of make check on the whole tree, but the
-# tests only of the packages this prints. It prints one line
+# bin/task check-slice runs every step of bin/task check on the whole tree,
+# but the tests only of the packages this prints. It prints one line
 #   # slice-packages: <n> of <m> packages
 # and then the import paths, sorted, one per line.
 #
@@ -10,12 +10,12 @@
 #   1. A changed path belongs to the package whose folder is the nearest one
 #      above it, so a .sql, testdata or template file counts for its package.
 #      The root package, if there is one, takes only .go files in the root.
-#   2. Any other changed path (the Makefile, scripts/, bin/, docs/, go.mod,
+#   2. Any other changed path (Taskfile.yml, scripts/, bin/, docs/, go.mod,
 #      the Dockerfile, a file of a package that is gone) stands for
 #      internal/opstest, the package that pins the repo's own files.
 #
 # On purpose, a package that imports a changed one is not tested here. The
-# train's full make check on the merged tree is the one full run, and a break
+# train's full bin/task check on the merged tree is the one full run, and a break
 # it finds bounces the branch that caused it.
 #
 #   scripts/slice-packages          this tree against main (scripts/changed-files)

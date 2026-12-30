@@ -2,14 +2,14 @@
 # scripts/wait-check [check-slice|check]: start your check and wait for it,
 # so you never end a turn while your own check runs.
 #
-# It starts make <target> (default check-slice) in the background, in its own
+# It starts bin/task <target> (default check-slice) in the background, in its own
 # session so it outlives the calling shell, with its output in
 # tmp/wait-check/run.log. Then it waits in the foreground and prints one
 # heartbeat line every WAIT_CHECK_HEARTBEAT seconds (default 30): how long
 # the check has run, which step it is on, and whether that step is waiting
 # for a slot or working. When the check ends, it prints the check's summary,
-# ends with the check's own last line (make's own "*** Error" line after a
-# failure left off), and exits with the check's status.
+# ends with the check's own last line (Task's own "Failed to run task" line
+# after a failure left off), and exits with the check's status.
 #
 # A shell that may only run a command for a while (an agent's tool, a CI
 # step) gets WAIT_CHECK_LIMIT seconds (default 540, under ten minutes). Then
@@ -50,22 +50,23 @@ alive() {
 }
 
 if alive; then
-  echo "wait-check: picking up the running make $(cat "$dir/target") (pid $pid)"
+  echo "wait-check: picking up the running bin/task $(cat "$dir/target") (pid $pid)"
 elif [ -f "$dir/status" ] && [ ! -f "$dir/reported" ]; then
-  echo "wait-check: make $(cat "$dir/target") ended since you last looked"
+  echo "wait-check: bin/task $(cat "$dir/target") ended since you last looked"
 else
   rm -f "$dir/status" "$dir/reported" "$dir/run.log"
   echo "$target" > "$dir/target"
   date +%s > "$dir/started"
-  set -- bash -c '"$1" "$2" > "$3" 2>&1; echo $? > "$4"' wait-check \
-    "${MAKE:-make}" "$target" "$dir/run.log" "$dir/status"
+  # --exit-code: the check's own status, not Task's 201 for any failure.
+  set -- bash -c 'bin/task --color=false --exit-code "$1" > "$2" 2>&1; echo $? > "$3"' wait-check \
+    "$target" "$dir/run.log" "$dir/status"
   if command -v setsid >/dev/null 2>&1; then
     setsid "$@" < /dev/null > /dev/null 2>&1 &
   else
     nohup "$@" < /dev/null > /dev/null 2>&1 &
   fi
   echo $! > "$dir/pid"
-  echo "wait-check: started make $target (pid $!); log: tmp/wait-check/run.log"
+  echo "wait-check: started bin/task $target (pid $!); log: tmp/wait-check/run.log"
 fi
 
 # heartbeat: one line on where the check is.
@@ -103,15 +104,16 @@ if [ -z "$status" ]; then
   tail -n 1 "$dir/run.log" 2>/dev/null
   exit 1
 fi
-echo "wait-check: make $(cat "$dir/target") exited $status"
+echo "wait-check: bin/task $(cat "$dir/target") exited $status"
 # The summary (or the log's tail), ending with the check's own last line:
-# make's "*** ... Error" lines after a failed recipe are left off the end.
-if grep -q '^== make .*: summary$' "$dir/run.log"; then
-  sed -n '/^== make .*: summary$/,$p' "$dir/run.log"
+# Task's own lines after a failure (GitHub Actions gets one more) are left
+# off the end.
+if grep -q '^== bin/task .*: summary$' "$dir/run.log"; then
+  sed -n '/^== bin\/task .*: summary$/,$p' "$dir/run.log"
 else
   tail -n 5 "$dir/run.log"
 fi | awk '
-  /^make(\[[0-9]+\])?: \*\*\* / { held = held $0 "\n"; next }
+  /^(task: Failed to run task |::error )/ { held = held $0 "\n"; next }
   { printf "%s", held; held = ""; print }
 '
 exit "$status"

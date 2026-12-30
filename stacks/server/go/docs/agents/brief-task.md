@@ -18,4 +18,4 @@ and say so in your report.
 Tests to add or port: <which>, next to the code they test.
 
 Done when: the tests pass, `scripts/wait-check` ends with
-`make check-slice: all steps passed (...)`, and the handoff note is written.
+`bin/task check-slice: all steps passed (...)`, and the handoff note is written.

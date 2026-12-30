@@ -1,10 +1,10 @@
-# Local Postgres for development and for `make check`.
+# Local Postgres for development and for `bin/task check`.
 #
-#   make db-up      start it
-#   make db-down    stop it (add `-v` by hand to wipe the data)
+#   bin/task db-up      start it
+#   bin/task db-down    stop it (add `-v` by hand to wipe the data)
 #
 # The names and password are for local use only. The project takes its name
-# from this folder, and the port is DB_PORT (the Makefile's default is
+# from this folder, and the port is DB_PORT (Taskfile.yml's default is
 # 54329), so give a second app on the same machine its own DB_PORT in
 # .env.development.
 services:

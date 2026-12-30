@@ -104,8 +104,8 @@ What else is different from the Node stack:
 
 The Go stacks also ship `.golangci.yml` and pin `golangci-lint` in
 `.tool-versions`. The Lambda stack's CI runs the linter with
-golangci-lint-action. The server stack's CI runs only `make check`, which runs
-the linter pinned in its `tools/go.mod`; a test there keeps that pin equal to
+golangci-lint-action. The server stack's CI runs only `bin/task check`, which
+runs the linter pinned in its `tools/go.mod`; a test there keeps that pin equal to
 `.tool-versions`. Keep the two Go stacks on the same Go and golangci-lint
 versions. Their Go files and `go.mod` name the module `__CRU_GO_MODULE__`,
 which `bin/use-stack` replaces in every file of the stack with the
@@ -117,8 +117,8 @@ else the directory name), then runs `gofmt` on the Go files.
 `stacks/server/go` is a full stack, not a minimal one: a web app on Postgres
 (templ pages, sqlc queries, a cookie session), sign-in behind IAP on Cloud
 Run, a job queue in Postgres, error reports to Flightdeck, the flag client
-in a new app, one gate (`make check`, the only thing its CI runs), and tooling
-for several coding agents at once. One binary, `/server`, has three roles:
+in a new app, one gate (`bin/task check`, the only thing its CI runs), and
+tooling for several coding agents at once. One binary, `/server`, has three roles:
 the web app, a queue worker and a migrate job. Its own docs are in
 `stacks/server/go/docs/`, and they are copied into the app with it; start at
 `docs/first-hour.md`. The AGENTS.md text for it is
@@ -211,7 +211,7 @@ Locally, `CRU_IAP_DEV_BYPASS_EMAIL` supplies the identity. Each stack ships
 copies it to `.env.development` (gitignored) and sets their own email; without
 that file, local requests get a 401 (the Go server refuses to start instead).
 Only the local run command reads it (`npm run dev`, `python -m app.main`, puma
-outside production, `make run` for Go), and `.dockerignore` keeps it out of
+outside production, `bin/task run` for Go), and `.dockerignore` keeps it out of
 the image.
 cru-iap also refuses the bypass when `IAP_AUDIENCE` is set or on Cloud Run.
 Ruby also strips `X-Forwarded-Host`, which Rack would otherwise trust for the

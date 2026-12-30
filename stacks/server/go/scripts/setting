@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# scripts/setting <NAME> [<default>]: prints one local setting, for
+# Taskfile.yml. It comes from your own .env.development (git ignores it, and
+# bin/worktree writes one per worktree), else from the environment (CI sets
+# some there), else it is the default.
+#
+# The file wins so that each worktree keeps its own port, databases and temp
+# folder. Task's own dotenv lets the shell win instead, and macOS always sets
+# TMPDIR in the shell.
+set -euo pipefail
+
+name="${1:-}"
+if [ -z "$name" ]; then
+  echo "usage: scripts/setting <NAME> [<default>]" >&2
+  exit 2
+fi
+
+# Plain bash, no sed: every task reads a dozen settings before it starts.
+value=""
+if [ -f .env.development ]; then
+  while IFS= read -r line || [ -n "$line" ]; do
+    if [[ "$line" =~ ^[[:space:]]*"$name"[[:space:]]*=[[:space:]]*(.*)$ ]]; then value="${BASH_REMATCH[1]}"; fi
+  done < .env.development
+  value="${value%"${value##*[![:space:]]}"}"
+  # One pair of quotes around the value goes, as in cmd/server/main.go.
+  case "$value" in
+    \"*\" | \'*\') if [ "${#value}" -ge 2 ]; then value="${value:1:${#value}-2}"; fi ;;
+  esac
+fi
+printf '%s\n' "${value:-${!name:-${2:-}}}"

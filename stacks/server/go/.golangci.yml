@@ -1,4 +1,4 @@
-# golangci-lint v2. Run with `make lint` (the version is pinned in tools/go.mod).
+# golangci-lint v2. Run with `bin/task lint` (the version is pinned in tools/go.mod).
 version: "2"
 
 run:

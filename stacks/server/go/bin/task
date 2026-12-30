@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# bin/task <name>: runs a task from Taskfile.yml; bin/task --list names them.
+#
+# It runs the version of Task (https://taskfile.dev) pinned below, so nobody
+# installs it, and your machine, an agent's and CI all run the same one. The
+# first run builds it with Go into ~/.cache/cru-task/, once per machine.
+#
+# Task is not a `tool` line in tools/go.mod on purpose. It can fetch remote
+# Taskfiles, so it brings in the AWS and Google Cloud SDKs, and every app
+# would get update pull requests for code it never runs.
+set -euo pipefail
+
+version=v3.53.1
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+cache="${XDG_CACHE_HOME:-$HOME/.cache}/cru-task"
+task="$cache/task-$version-$(uname -s)-$(uname -m)"
+if [ ! -x "$task" ]; then
+  echo "bin/task: building Task $version (only the first time on this machine)" >&2
+  mkdir -p "$cache"
+  # Built aside and moved into place, so two first runs at once are fine.
+  build="$(mktemp -d "$cache/build.XXXXXX")"
+  trap 'rm -rf "$build"' EXIT
+  GOBIN="$build" go install -ldflags '-s -w' "github.com/go-task/task/v3/cmd/task@$version"
+  mv -f "$build/task" "$task"
+  rm -rf "$build"
+  trap - EXIT
+fi
+exec "$task" "$@"

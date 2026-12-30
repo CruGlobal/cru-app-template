@@ -12,9 +12,9 @@
 #   2. Merges the branches one by one, in the order given, onto local main
 #      (or --base). It merges with git merge-tree, so nothing is checked out
 #      for it. A branch that conflicts is bounced, and the rest go on.
-#   3. Checks the merged tree with the one full make check, in a worktree of
+#   3. Checks the merged tree with the one full bin/task check, in a worktree of
 #      its own (<repo>.wt/train-<time>) with CHECK_TRAIN=1 (slot 0, and
-#      make check-slice refuses), judged by make check's own last line.
+#      bin/task check-slice refuses), judged by bin/task check's own last line.
 #   4. When it fails, it bisects: it checks the first half of the branches,
 #      and so on, to find the first branch that turns the check red,
 #      bounces it, and checks the rest again.
@@ -117,17 +117,17 @@ prefix="$(sed -n 's/^[[:space:]]*DefaultPrefix = "\(.*\)"$/\1/p' internal/testki
 
 runs=0
 last_log=""
-check() { # check <commit> <what>: 0 when make check passes on it
+check() { # check <commit> <what>: 0 when bin/task check passes on it
   local line
   runs=$((runs + 1))
   last_log="$logs/check-$runs.log"
   git -C "$path" checkout --quiet --force --detach "$1"
   git -C "$path" clean -fdq
-  say "make check on $2 (log: $last_log)"
-  (cd "$path" && CHECK_TRAIN=1 make check) > "$last_log" 2>&1 || true
-  line="$(grep -Ev '^make(\[[0-9]+\])?: \*\*\* ' "$last_log" | tail -n 1)"
+  say "bin/task check on $2 (log: $last_log)"
+  (cd "$path" && CHECK_TRAIN=1 bin/task --color=false check) > "$last_log" 2>&1 || true
+  line="$(grep -Ev '^(task: Failed to run task |::error )' "$last_log" | tail -n 1)"
   say "  $line"
-  case "$line" in "make check: all steps passed ("*")") return 0 ;; esac
+  case "$line" in "bin/task check: all steps passed ("*")") return 0 ;; esac
   return 1
 }
 
@@ -151,9 +151,9 @@ while [ ${#merged[@]} -gt 0 ]; do
   done
   bad="${merged[hi - 1]}"
   if [ "$hi" -eq 1 ]; then
-    bounce "$bad" "make check fails with it on $base (or $base itself is red); log: $red_log"
+    bounce "$bad" "bin/task check fails with it on $base (or $base itself is red); log: $red_log"
   else
-    bounce "$bad" "make check fails once it is merged after ${merged[*]:0:hi-1}; log: $red_log"
+    bounce "$bad" "bin/task check fails once it is merged after ${merged[*]:0:hi-1}; log: $red_log"
   fi
   merged=("${merged[@]:0:hi-1}" "${merged[@]:hi}")
   tip=""

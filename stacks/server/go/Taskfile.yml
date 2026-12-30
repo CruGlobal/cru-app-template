@@ -1,0 +1,201 @@
+# The commands of this repo. `bin/task <name>` runs one, `bin/task --list`
+# names them all.
+#
+# `bin/task check` is the only gate: CI runs it and nothing else, and the
+# commit hook refuses a commit it has not passed on. On a branch of your own,
+# `bin/task check-slice` (the same steps, tests only of the packages you
+# changed) is enough before a commit; the train and CI run the full
+# `bin/task check`. `scripts/wait-check` runs either one and waits for it
+# with a heartbeat.
+#
+# Tools are pinned in go.mod (templ, so the generator and the runtime match),
+# in tools/go.mod (everything else, run through `go tool`) and in bin/task
+# (Task itself), so only Go and Docker need installing. The Go version is the
+# one in .tool-versions; go.mod's go line says the same (internal/opstest
+# checks).
+#
+# Keep commands short here. A step with logic is a script in scripts/, which
+# runs in bash; Task runs the lines below in a small shell of its own.
+version: '3'
+
+# A failure anywhere in a command stops it, inside a pipe too. Without this,
+# Task lets a failed command in front of a pipe pass.
+set: [errexit, nounset, pipefail]
+
+vars:
+  GO: '{{.GO | default "go"}}'
+  TOOL: '{{.GO}} tool -modfile=tools/go.mod'
+
+  # Your own local settings: copy .env.development.example to
+  # .env.development, which git ignores. scripts/setting reads that file,
+  # then the environment, then falls back to the default given here. The app
+  # reads the file too, when it runs on your machine (cmd/server/main.go).
+  #
+  # The local Postgres from docker-compose.yml (`bin/task db-up`). CI sets
+  # its own TEST_DATABASE_URL.
+  DB_PORT: {sh: scripts/setting DB_PORT 54329}
+  PG_URL: {sh: "scripts/setting PG_URL 'postgres://app:app@localhost:{{.DB_PORT}}'"}
+  TEST_DATABASE_URL: {sh: "scripts/setting TEST_DATABASE_URL '{{.PG_URL}}/app?sslmode=disable'"}
+  DATABASE_URL: {sh: "scripts/setting DATABASE_URL '{{.PG_URL}}/app?sslmode=disable'"}
+  # bin/worktree gives each worktree its own temp folder and test databases.
+  TMPDIR: {sh: scripts/setting TMPDIR /tmp}
+  TEST_DB_PREFIX: {sh: scripts/setting TEST_DB_PREFIX}
+  # `go test -p`: how many packages test at once (Go's default when empty).
+  CHECK_TEST_P: {sh: scripts/setting CHECK_TEST_P}
+
+  TEST_ENV: >-
+    TMPDIR='{{.TMPDIR}}' DB_PORT='{{.DB_PORT}}' TEST_DB_PREFIX='{{.TEST_DB_PREFIX}}'
+    TEST_DATABASE_URL='{{.TEST_DATABASE_URL}}'
+  TEST_FLAGS: '-race -count=1{{if .CHECK_TEST_P}} -p {{.CHECK_TEST_P}}{{end}}'
+
+  # The steps of check, in order. internal/opstest pins this list and what
+  # each step runs, so a weaker gate shows up as a failing test.
+  CHECK_STEPS: hooks generate-check lint nilaway test vuln
+  # check-slice: the same steps, but the tests only of the packages that hold
+  # a changed file, and the ownership check of the worktree's area.
+  SLICE_STEPS: hooks generate-check lint nilaway test-slice vuln ownership
+
+tasks:
+  default:
+    cmds:
+      - task: check
+
+  # scripts/check-run runs every step, even after one fails, keeps each
+  # step's log in tmp/check/, ends with "bin/task check: all steps passed
+  # (<duration>)" and stamps the tree it checked, which is the only tree the
+  # commit hook lets through. One check at a time per worktree.
+  check:
+    desc: The gate. Every step, every test. Run it before a pull request
+    silent: true
+    cmds:
+      - scripts/check-run check {{.CHECK_STEPS}}
+
+  # Every step of check on the whole tree, but the tests only of the packages
+  # that hold a file changed against main (scripts/slice-packages). Same
+  # stamp. Ends with "bin/task check-slice: all steps passed (<duration>;
+  # tests of <n> of <m> packages)". Refused under CI and in the train.
+  check-slice:
+    desc: The gate for a commit on your own branch. Tests only what you changed
+    silent: true
+    cmds:
+      - scripts/check-run check-slice {{.SLICE_STEPS}}
+
+  hooks:
+    desc: Point git at .githooks (the commit hook). Refuses another setting
+    silent: true
+    cmds:
+      - scripts/install-hooks
+
+  generate:
+    desc: Write the templ and sqlc output
+    cmds:
+      - '{{.GO}} tool templ generate -path internal'
+      - '{{.TOOL}} sqlc generate'
+
+  generate-check:
+    desc: Fail when regenerating changes a generated file
+    silent: true
+    cmds:
+      - GO='{{.GO}}' scripts/generate-check
+
+  lint:
+    desc: golangci-lint (config in .golangci.yml)
+    cmds:
+      - TMPDIR='{{.TMPDIR}}' scripts/slot lint {{.TOOL}} golangci-lint run ./...
+
+  nilaway:
+    desc: Nil-safety analysis of our own packages, generated code left out
+    vars:
+      MODULE: {sh: '{{.GO}} list -m'}
+    cmds:
+      - >-
+        TMPDIR='{{.TMPDIR}}' scripts/slot lint {{.TOOL}} nilaway
+        -include-pkgs={{.MODULE}}
+        -exclude-pkgs={{.MODULE}}/internal/db/sqlcdb
+        -exclude-file-docstrings="Code generated,DO NOT EDIT"
+        -test=false
+        ./...
+
+  test:
+    desc: Every test, with the race detector. Run bin/task db-up first
+    silent: true
+    cmds:
+      - '{{.TEST_ENV}} scripts/slot test {{.GO}} test {{.TEST_FLAGS}} ./...'
+
+  # The list goes to tmp/check/slice-packages.txt.
+  test-slice:
+    desc: The tests of check-slice, only the packages that hold a changed file
+    silent: true
+    cmds:
+      - mkdir -p tmp/check
+      - GO='{{.GO}}' scripts/slice-packages > tmp/check/slice-packages.txt
+      - head -n 1 tmp/check/slice-packages.txt
+      - |
+        pkgs="$(grep -v '^#' tmp/check/slice-packages.txt || true)"
+        if [ -z "$pkgs" ]; then echo "no package holds a changed file; no tests to run"; exit 0; fi
+        {{.TEST_ENV}} scripts/slot test {{.GO}} test {{.TEST_FLAGS}} $pkgs
+
+  # AREA is the worktree's area, which bin/worktree writes to
+  # .env.development. Passes with no area or no ownership.txt.
+  ownership:
+    desc: The paths this branch changed outside its area
+    silent: true
+    vars:
+      AREA: {sh: scripts/setting AREA}
+    cmds:
+      - bin/check-ownership {{.AREA}}
+
+  vuln:
+    desc: Known vulnerabilities in code the app can reach
+    cmds:
+      - '{{.TOOL}} govulncheck ./...'
+
+  build:
+    desc: The binary, as ./server (git ignores it)
+    cmds:
+      - '{{.GO}} build -o server ./cmd/server'
+
+  image:
+    desc: Build the container image the way the pipeline does, into the local Docker
+    vars:
+      # The tag the local image gets.
+      IMAGE: {sh: scripts/setting IMAGE app:dev}
+    cmds:
+      - DOCKER_ARGS='--load --tag {{.IMAGE}}' ./build.sh
+
+  # The server never migrates.
+  run:
+    desc: The local dev server on http://localhost:8080. Run bin/task migrate first
+    vars:
+      PORT: {sh: scripts/setting PORT 8080}
+    cmds:
+      - DATABASE_URL='{{.DATABASE_URL}}' PORT={{.PORT}} {{.GO}} run ./cmd/server
+
+  worker:
+    desc: The local job queue worker, on the same Postgres
+    vars:
+      # It answers /up here, so it can run next to `bin/task run`.
+      WORKER_PORT: {sh: scripts/setting WORKER_PORT 8081}
+    cmds:
+      - DATABASE_URL='{{.DATABASE_URL}}' PORT={{.WORKER_PORT}} {{.GO}} run ./cmd/server worker
+
+  migrate:
+    desc: Apply the migrations to the local Postgres, as the deploy's job does
+    cmds:
+      - DATABASE_URL='{{.DATABASE_URL}}' {{.GO}} run ./cmd/server migrate
+
+  db-up:
+    desc: Start the local Postgres (docker compose)
+    cmds:
+      - DB_PORT='{{.DB_PORT}}' docker compose up -d --wait db
+
+  db-down:
+    desc: Stop the local Postgres
+    cmds:
+      - docker compose down
+
+  tidy:
+    desc: Tidy both go.mod files
+    cmds:
+      - '{{.GO}} mod tidy'
+      - cd tools && {{.GO}} mod tidy

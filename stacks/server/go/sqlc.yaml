@@ -1,4 +1,4 @@
-# sqlc: typed Go for every Postgres query. Regenerate with `make generate`.
+# sqlc: typed Go for every Postgres query. Regenerate with `bin/task generate`.
 # The schema is the migration SQL the app runs, so the generated code is
 # checked against the real database shape.
 version: "2"

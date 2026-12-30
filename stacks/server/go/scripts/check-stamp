@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# scripts/check-stamp begin|end: the two ends of make check.
+# scripts/check-stamp begin|end: the two ends of bin/task check.
 #
-#   begin  remembers the tree make check starts on: every tracked and
+#   begin  remembers the tree bin/task check starts on: every tracked and
 #          untracked file that git does not ignore.
 #   end    refuses if the tree changed while the checks ran. Otherwise it
 #          writes that tree's id to <git dir>/check.ok. The commit hook
@@ -38,7 +38,7 @@ case "${1:-}" in
     [ -f "$begin" ] || { echo "check-stamp: end without begin" >&2; exit 1; }
     now="$(tree_id)"
     if [ "$now" != "$(cat "$begin")" ]; then
-      echo "check-stamp: files changed while make check ran; run it again" >&2
+      echo "check-stamp: files changed while bin/task check ran; run it again" >&2
       exit 1
     fi
     rm -f "$begin"

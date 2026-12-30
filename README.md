@@ -29,7 +29,7 @@ bin/use-stack <ecs|cloudrun|lambda> <go|nodejs|ruby|python> [--port]
   existing app, so it uses no feature flags. Without it, Go makes a new app.
 
 On ECS and Cloud Run, `go` is the full Go stack: a web app on Postgres, a job
-queue, error reports, one `make check` gate, and tooling for coding agents.
+queue, error reports, one `bin/task check` gate, and tooling for coding agents.
 On Cloud Run it has sign-in with Google IAP. **On ECS it has no sign-in**: its
 example pages, forms and API are open to anyone who can reach the app, so add a
 sign-in before it holds real data.

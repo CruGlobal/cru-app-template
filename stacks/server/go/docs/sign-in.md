@@ -66,7 +66,7 @@ sign-in cookie.
 ## Running it on your machine
 
 Copy `.env.development.example` to `.env.development` (git ignores it) and
-set `CRU_IAP_DEV_BYPASS_EMAIL` to your own email. `make run` then signs every
+set `CRU_IAP_DEV_BYPASS_EMAIL` to your own email. `bin/task run` then signs every
 request in as you, and the app logs a warning at start while the bypass is
 on. The app reads `.env.development` itself when it starts (only on your
 machine: `.dockerignore` keeps the file out of the image).

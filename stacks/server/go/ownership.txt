@@ -1,5 +1,5 @@
 # ownership.txt: which area owns which paths, for bin/check-ownership and
-# make check-slice. One "<glob> <area>" per line. The first line that
+# bin/task check-slice. One "<glob> <area>" per line. The first line that
 # matches a path wins, and "dir/*" covers everything under dir.
 #
 # A path no line matches is free for every area, and so is a _test.go file,
@@ -8,7 +8,7 @@
 # bin/worktree <name> <area> records a worktree's area. Using it is
 # optional: with no area, or no ownership.txt, nothing is checked.
 
-Makefile            gate
+Taskfile.yml        gate
 .golangci.yml       gate
 ownership.txt       gate
 scripts/*           gate

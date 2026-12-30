@@ -18,7 +18,7 @@
 # path) and the Dependabot entry for tools/go.mod.
 #
 # Every Go server row (ecs go, ecs go --port, cloudrun go, cloudrun go
-# --port) runs the activated app's `make check` with Postgres, and the full
+# --port) runs the activated app's `bin/task check` with Postgres, and the full
 # run fails unless each of them, and lambda go, passed. The cloudrun go and
 # ecs go rows also check the image: built with the result's own build.sh, it
 # runs as a non-root user with CMD ["/server"] and no ENTRYPOINT, holds a
@@ -34,10 +34,10 @@
 # falls back to). They are left there for you to look at.
 #
 # Needs what the stacks need: git, Node and npm, Python 3 (with venv), Ruby and
-# Bundler, Go, make, Docker, and curl. The Go rows run the Go version in the stack's
+# Bundler, Go, Docker, and curl. The Go rows run the Go version in the stack's
 # .tool-versions (GOTOOLCHAIN), so any Go new enough to switch toolchains will
-# do. The Go server rows run the activated app's own gate, `make check`, whose
-# tests need Postgres: the script starts one throwaway Postgres container for
+# do. The Go server rows run the activated app's own gate, `bin/task check`,
+# whose tests need Postgres: the script starts one throwaway Postgres container for
 # them on a free 127.0.0.1 port (named cat-self-check-pg-<pid>) and removes it
 # when it ends. Set SELF_CHECK_DATABASE_URL to a server where the user may
 # CREATE DATABASE to use that instead. bin/use-stack deletes this script when
@@ -310,7 +310,7 @@ is_ci() {
   return 0
 }
 
-# The labels of the Go rows that passed their gate (make check, or build and
+# The labels of the Go rows that passed their gate (bin/task check, or build and
 # test for lambda go), and of the rows whose image check passed. The full run
 # fails unless every Go row it must have is in them (see the end).
 go_checked=()
@@ -657,13 +657,13 @@ image_check() {
 }
 
 # docs_mentions <file>...: what the Go server app's docs name, one per line,
-# as "make<TAB><file><TAB><target>" for a `make <target>` and
+# as "task<TAB><file><TAB><name>" for a `bin/task <name>` and
 # "path<TAB><file><TAB><path>" for a repo path in backticks (one with a slash
 # in it). In AGENTS.md, README.md and QUICK_START.md only the text that
 # bin/use-stack filled in (the CRU blocks) counts; the rest is the template's
 # own and is the same for every stack. Inline code may wrap across lines, so
 # each paragraph is read as one; in a fenced block, a line that starts with
-# `make` counts.
+# `bin/task` counts.
 docs_mentions() {
   awk '
     function flush(   rest, tok, t) {
@@ -672,11 +672,11 @@ docs_mentions() {
       while (match(rest, /`[^`]+`/)) {
         tok = substr(rest, RSTART + 1, RLENGTH - 2)
         rest = substr(rest, RSTART + RLENGTH)
-        if (tok ~ /^make [a-z][a-z0-9-]*/) {
+        if (tok ~ /^bin\/task [a-z][a-z0-9-]*/) {
           t = tok
-          sub(/^make /, "", t)
+          sub(/^bin\/task /, "", t)
           sub(/[^a-z0-9-].*$/, "", t)
-          print "make\t" cur "\t" t
+          print "task\t" cur "\t" t
         } else if (tok ~ /^[A-Za-z0-9_.][A-Za-z0-9_.\/-]*$/ && tok ~ /\//) {
           print "path\t" cur "\t" tok
         }
@@ -694,10 +694,10 @@ docs_mentions() {
     root && !inblock { next }
     /^[ \t]*```/ { flush(); fence = !fence; next }
     fence {
-      if (match($0, /^[ \t]*make [a-z][a-z0-9-]*/)) {
+      if (match($0, /^[ \t]*bin\/task [a-z][a-z0-9-]*/)) {
         t = substr($0, RSTART, RLENGTH)
-        sub(/^[ \t]*make /, "", t)
-        print "make\t" FILENAME "\t" t
+        sub(/^[ \t]*bin\/task /, "", t)
+        print "task\t" FILENAME "\t" t
       }
       next
     }
@@ -708,7 +708,7 @@ docs_mentions() {
 }
 
 # check_go_docs <work> <label> <type> <mode>: the Go server app's docs name
-# only real things. Every `make <target>` is a target of its Makefile, and
+# only real things. Every `bin/task <name>` is a task in its Taskfile.yml, and
 # every repo path in backticks exists, apart from a few the docs name on
 # purpose: what bin/use-stack removed (itself, stacks/), what a check writes
 # (tmp/), module paths (github.com/...), a date such as 1/5/26, and what the
@@ -716,17 +716,17 @@ docs_mentions() {
 # mode has it). It reads the CRU blocks and docs/*.md, docs/*/*.md, so a
 # port's docs/port too.
 check_go_docs() {
-  local work="$1" label="$2" type="$3" mode="$4" targets gone kind file name p g skip
-  targets=" $(sed -n 's/^\([a-z][a-z0-9-]*\):.*/\1/p' "$work/Makefile" | tr '\n' ' ') "
+  local work="$1" label="$2" type="$3" mode="$4" tasks gone kind file name p g skip
+  tasks=" $(sed -n '/^tasks:$/,$s/^  \([a-z][a-z0-9-]*\):$/\1/p' "$work/Taskfile.yml" | tr '\n' ' ') "
   gone="$(sed 's/#.*//' "$root/stacks/server/go.manifest" |
     awk -v t="$type" -v m="$mode" '$1 == "leave-out" && ($2 == t || $2 == m) { sub(/\/$/, "", $3); print $3 }')"
   # shellcheck disable=SC2046 # the doc file names below hold no spaces
   while IFS="$(printf '\t')" read -r kind file name; do
     case "$kind" in
-      make)
-        case "$targets" in
+      task)
+        case "$tasks" in
           *" $name "*) ;;
-          *) err "$label: $file names \`make $name\`, but the Makefile has no $name target" ;;
+          *) err "$label: $file names \`bin/task $name\`, but Taskfile.yml has no $name task" ;;
         esac
         ;;
       path)
@@ -947,7 +947,7 @@ check_result() {
   local tests_ok=0
   if [ "$type" != "lambda" ] || [ "$lang" = "go" ]; then
     if [ "$lang" = "go" ] && [ "$type" != "lambda" ] && ! ensure_postgres; then
-      err "$label: could not start Postgres for make check (is Docker running?)"
+      err "$label: could not start Postgres for bin/task check (is Docker running?)"
       return
     fi
     # set -e does not apply inside an "if" condition, so every step below
@@ -990,14 +990,14 @@ check_result() {
             # The server stack's one gate, as its CI runs it: CI set, so a
             # database test fails rather than skips without Postgres.
             CI=1 TEST_DATABASE_URL="$pg_url" \
-              env -u GOROOT GOTOOLCHAIN="go$(golang_version .)" make check || exit 1
-            # make check's own last line is the proof (see its Makefile):
-            # "make check: all steps passed (<duration>)".
+              env -u GOROOT GOTOOLCHAIN="go$(golang_version .)" bin/task check || exit 1
+            # bin/task check's own last line is the proof (scripts/check-run):
+            # "bin/task check: all steps passed (<duration>)".
             case "$(tail -n 1 "$work.test.log")" in
-              "make check: all steps passed ("*")") ;;
+              "bin/task check: all steps passed ("*")") ;;
               *) false ;;
             esac || {
-              echo "make check did not end with its all-steps-passed line"
+              echo "bin/task check did not end with its all-steps-passed line"
               exit 1
             }
           fi
