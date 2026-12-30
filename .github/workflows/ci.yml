@@ -99,7 +99,7 @@ jobs:
           echo "lambda=v$(awk '$1=="golangci-lint"{print $2}' stacks/lambda/go/.tool-versions)" >> "$GITHUB_OUTPUT"
 
       - name: Go server stack lint
-        uses: golangci/golangci-lint-action@v9
+        uses: golangci/golangci-lint-action@v10
         with:
           version: ${{ steps.lintver.outputs.server }}
           working-directory: stacks/server/go
@@ -114,7 +114,7 @@ jobs:
       # The Lambda image builds with -tags lambda.norpc, so build, test and lint
       # that code (the stack's .golangci.yml sets the tag for the linter).
       - name: Go Lambda stack lint
-        uses: golangci/golangci-lint-action@v9
+        uses: golangci/golangci-lint-action@v10
         with:
           version: ${{ steps.lintver.outputs.lambda }}
           working-directory: stacks/lambda/go
