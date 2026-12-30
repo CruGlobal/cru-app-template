@@ -21,6 +21,11 @@ jobs:
   lint-and-build:
     name: lint-and-build
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Only for the ECR Public login below. Pull requests from forks never
+      # get this, so they skip the login.
+      id-token: write
     steps:
       - uses: actions/checkout@v7
 
@@ -123,6 +128,44 @@ jobs:
           go mod tidy -diff
           go build -tags lambda.norpc ./... tool
           go test -tags lambda.norpc -race ./...
+
+      # The image check in bin/self-check pulls its base images from
+      # public.ecr.aws, which limits pulls without a login by IP address.
+      # GitHub's runners share their addresses, so other people's pulls can use
+      # up that limit and fail this job with "429 Too Many Requests". A pull
+      # with a login counts against our own AWS account instead.
+      #
+      # ECR_PUBLIC_PULL_ROLE_ARN is an org variable. It names a role that can
+      # only get this login. Its keys go to the login step alone, never into the
+      # job's environment, where the checks could read them. If any of this
+      # fails, the job warns and pulls without a login.
+      - name: Assume the ECR Public pull role
+        if: vars.ECR_PUBLIC_PULL_ROLE_ARN != ''
+        id: ecr-public-role
+        continue-on-error: true
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          aws-region: us-east-1
+          role-to-assume: ${{ vars.ECR_PUBLIC_PULL_ROLE_ARN }}
+          output-credentials: true
+          output-env-credentials: false
+          # The default is 12 tries, which a refused role would sit through.
+          retry-max-attempts: 2
+
+      - name: Log in to ECR Public
+        env:
+          AWS_ACCESS_KEY_ID: ${{ steps.ecr-public-role.outputs.aws-access-key-id }}
+          AWS_SECRET_ACCESS_KEY: ${{ steps.ecr-public-role.outputs.aws-secret-access-key }}
+          AWS_SESSION_TOKEN: ${{ steps.ecr-public-role.outputs.aws-session-token }}
+        run: |
+          set -o pipefail
+          if [ -n "$AWS_ACCESS_KEY_ID" ] &&
+             aws ecr-public get-login-password --region us-east-1 |
+               docker login --username AWS --password-stdin public.ecr.aws; then
+            echo "Logged in to public.ecr.aws."
+          else
+            echo "::warning title=No ECR Public login::Base images are pulled from public.ecr.aws without a login, so this job can fail on its per-IP limit (429 Too Many Requests). A re-run may get past it."
+          fi
 
       # The real check: activate every combo in a throwaway copy and assert the
       # script left the repo in the shape an app expects. The rows and their
