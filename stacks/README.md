@@ -3,15 +3,14 @@
 `bin/use-stack <type> <language> [--port]` copies one of these to the repo root and
 deletes the rest. Two axes:
 
-| Axis         | Values                           |
-| ------------ | -------------------------------- |
-| **type**     | `ecs`, `cloudrun`, `lambda`      |
-| **language** | `go`, `nodejs`, `ruby`, `python` |
+| Axis         | Values                      |
+| ------------ | --------------------------- |
+| **type**     | `ecs`, `cloudrun`, `lambda` |
+| **language** | `go`, `nodejs`, `python`    |
 
-Lambda has two of the four: `go` and `nodejs`. Ruby starts too slowly for a
-function that cold-starts on demand, and Python is not offered on Lambda for
-now. `bin/use-stack lambda ruby` and `lambda python` refuse and suggest `go` or
-`nodejs`. Both languages stay on ECS and Cloud Run.
+Lambda has two of the three: `go` and `nodejs`. Python is not offered on Lambda
+for now, so `bin/use-stack lambda python` refuses and suggests `go` or `nodejs`.
+It stays on ECS and Cloud Run.
 
 ## Why there is no `stacks/ecs/` or `stacks/cloudrun/`
 
@@ -210,12 +209,9 @@ Locally, `CRU_IAP_DEV_BYPASS_EMAIL` supplies the identity. Each stack ships
 `.env.development.example` with a `replace-me@cru.org` placeholder. Each dev
 copies it to `.env.development` (gitignored) and sets their own email; without
 that file, local requests get a 401 (the Go server refuses to start instead).
-Only the local run command reads it (`npm run dev`, `python -m app.main`, puma
-outside production, `bin/task run` for Go), and `.dockerignore` keeps it out of
-the image.
+Only the local run command reads it (`npm run dev`, `python -m app.main`,
+`bin/task run` for Go), and `.dockerignore` keeps it out of the image.
 cru-iap also refuses the bypass when `IAP_AUDIENCE` is set or on Cloud Run.
-Ruby also strips `X-Forwarded-Host`, which Rack would otherwise trust for the
-host.
 
 `bin/use-stack` fills the `CRU:IAP` blocks of README.md, AGENTS.md and
 QUICK_START.md for Cloud Run and empties them for ECS and Lambda, which have no

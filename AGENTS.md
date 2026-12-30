@@ -27,7 +27,6 @@ already builds and works:
 | ------------ | -------------------------------------------------------- |
 | **go**       | on ECS and Cloud Run, the full Go stack: a web app with Postgres, sign-in on Cloud Run, a job queue and agent tooling (add `--port` for a port of an existing app); on Lambda, a Go handler |
 | **nodejs**   | TypeScript on Node (Lambda bundles with esbuild)         |
-| **ruby**     | a minimal Rack app (one command upgrades it to full Rails: see `stacks/server/ruby/config.ru`); ECS and Cloud Run only |
 | **python**   | Flask; ECS and Cloud Run only                            |
 
 **Your first steps on a new app:**
@@ -46,7 +45,7 @@ already builds and works:
    - A Go app on **ECS gets no sign-in**: its example pages, forms and API are
      open to anyone who can reach it. Tell the user, and add a sign-in before
      the app holds real data.
-2. Activate it: `bin/use-stack <ecs|cloudrun|lambda> <go|nodejs|ruby|python> [--port]`
+2. Activate it: `bin/use-stack <ecs|cloudrun|lambda> <go|nodejs|python> [--port]`
    That copies the stack to the repo root, writes the type into
    `.github/workflows/pipeline-v2.yml`, generates `.github/dependabot.yml` and
    `.github/workflows/ci.yml`, fills in the docs, and removes everything it no
@@ -80,7 +79,7 @@ build started by hand fails, because there is nothing to build.
 │       ├── ci.yml                           # PR check: lint-and-build
 │       ├── conventional-commits.yml         # PR check: Validate PR Title
 │       └── dependabot-auto-merge.yml        # auto-merges safe dependency PRs
-└── <your app files>   # src/ (node), app/ (python), config.ru (ruby), cmd/ and internal/ (go)
+└── <your app files>   # src/ (node), app/ (python), cmd/ and internal/ (go)
 ```
 
 ## The Dockerfile
@@ -186,10 +185,9 @@ everything below.
   | --- | --- | --- |
   | **nodejs** | `npm install @cruglobal/flags` | `flags.enabled("name")` — server side only |
   | **python** | `pip install cru-flags` | `flags.enabled("name")` |
-  | **ruby** | `gem "cru-flags"` (in Rails it sets up Flipper for you) | `Flipper.enabled?(:name)` in Rails, `CruFlags.enabled?("name")` elsewhere |
   | **go** | `go get github.com/CruGlobal/cru-flags` (a new Go app on ECS or Cloud Run has it wired in) | `cruflags.Enabled("name")` |
 
-  All four clients live together in
+  The clients live together in
   [CruGlobal/cru-flags](https://github.com/CruGlobal/cru-flags) and pass the
   same conformance tests. If a language here has no client, tell the user
   rather than writing one into the app.
