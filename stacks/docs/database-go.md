@@ -23,7 +23,7 @@ defer pool.Close()
 ```
 
 Queries are not written by hand: they are SQL in `internal/db/queries`, which
-sqlc turns into typed Go in `internal/db/sqlcdb` (`make generate`).
+sqlc turns into typed Go in `internal/db/sqlcdb` (`bin/task generate`).
 `docs/database.md` has the local Postgres, migrations, queries and test
 databases.
 
@@ -52,9 +52,9 @@ The helper picks a mode from those variables:
   `DATABASE_PASSWORD` is set. The helper uses it and does no IAM work. With
   `DATABASE_PASSWORD`, the host, database and user come from `DATABASE_HOST`,
   `DATABASE_NAME` and `DATABASE_USER`. This is also how the app reaches the
-  local Postgres: the Makefile sets `DATABASE_URL` for `make run`, `make
-  worker` and `make migrate`. pgx reads `sslmode` from the URL, or from
-  `PGSSLMODE`, the way `psql` does: `require` encrypts without checking the
+  local Postgres: `Taskfile.yml` sets `DATABASE_URL` for `bin/task run`,
+  `bin/task worker` and `bin/task migrate`. pgx reads `sslmode` from the URL,
+  or from `PGSSLMODE`, the way `psql` does: `require` encrypts without checking the
   server certificate, `verify-ca` and `verify-full` check it, `disable` turns
   TLS off, and nothing at all means `prefer`, which tries TLS and falls back to
   a plain connection.
@@ -62,7 +62,7 @@ The helper picks a mode from those variables:
   missing variables, so no role starts.
 
 **Migrations.** SQL files in `internal/db/migrations`, applied by the app's own
-`server migrate` role (`make migrate` on your machine). In the cloud they run
+`server migrate` role (`bin/task migrate` on your machine). In the cloud they run
 as the deploy's migrations job: turn on `database_migrations` in the Terraform
 with `command = ["/server", "migrate"]`. The job uses the same variables and
 the same helper. The module's default command is the Rails one, so a Go app

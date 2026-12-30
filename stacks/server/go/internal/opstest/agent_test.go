@@ -13,11 +13,11 @@ import (
 	"time"
 )
 
-// The agent tooling: scripts/check-run (make check and make check-slice),
+// The agent tooling: scripts/check-run (bin/task check and bin/task check-slice),
 // scripts/slot, scripts/slice-packages, scripts/changed-files,
 // scripts/wait-check, bin/worktree, bin/check-ownership and bin/train. Each
 // test copies the scripts it needs into a fake repo in a temp folder and
-// runs them there, with a small Makefile standing in for the real steps.
+// runs them there, with a small Taskfile standing in for the real steps.
 
 // fakeRepo makes a git repo on branch main at <temp>/repo holding copies of
 // the named repo files (modes kept) and the extra files given, all
@@ -58,15 +58,15 @@ func commitAll(t *testing.T, dir, message string) {
 	sh(t, dir, nil, "git", "commit", "-q", "--no-verify", "-m", message)
 }
 
-// toolEnv is the environment for git, make and the scripts in a fake repo:
+// toolEnv is the environment for git, Task and the scripts in a fake repo:
 // no global git config, a fixed identity, the slots in a temp folder, and
-// nothing from the make check this test runs inside (CI, the train, the
-// outer make's flags).
+// nothing from the bin/task check this test runs inside (CI, the train, the
+// worktree's own settings).
 func toolEnv(t *testing.T, extra []string) []string {
 	t.Helper()
 	drop := map[string]bool{
 		"CI": true, "CHECK_TRAIN": true, "CHECK_SLOT": true, "CHECK_SLOT_STATE": true, "CHECK_BASE": true,
-		"MAKEFLAGS": true, "MFLAGS": true, "MAKELEVEL": true, "MAKE": true, "AREA": true,
+		"GITHUB_ACTIONS": true, "GO": true, "AREA": true, "TEST_DB_PREFIX": true, "DATABASE_URL": true, "PORT": true, "DB_PORT": true, "CHECK_TEST_P": true,
 		"GIT_DIR": true, "GIT_WORK_TREE": true, "GIT_INDEX_FILE": true,
 		"WAIT_CHECK_HEARTBEAT": true, "WAIT_CHECK_LIMIT": true,
 	}
@@ -111,14 +111,14 @@ func lastLine(out string) string {
 	return lines[len(lines)-1]
 }
 
-// makeError is the line make adds after a recipe fails.
-var makeError = regexp.MustCompile(`^make(\[\d+\])?: \*\*\* `)
+// taskError is the line Task adds after a command fails.
+var taskError = regexp.MustCompile(`^task: Failed to run task `)
 
 // gateLine is the gate's own last line: the last line of the output once
-// make's own "*** ... Error" lines after a failure are left out.
+// Task's own lines after a failure are left out.
 func gateLine(out string) string {
 	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
-	for len(lines) > 1 && makeError.MatchString(lines[len(lines)-1]) {
+	for len(lines) > 1 && taskError.MatchString(lines[len(lines)-1]) {
 		lines = lines[:len(lines)-1]
 	}
 	return lines[len(lines)-1]
@@ -146,30 +146,26 @@ func exitCode(err error) int {
 }
 
 // The fake steps: one, two (fails while FAIL exists) and three, plus slice,
-// which writes the package count make check-slice reports.
-const checkMakefile = `SHELL := /usr/bin/env bash
-check:
-	@MAKE='$(MAKE)' scripts/check-run check one two three
-check-slice:
-	@MAKE='$(MAKE)' scripts/check-run check-slice one slice three
-one:
-	@echo one ran
-two:
-	@echo two ran; test ! -e FAIL
-three:
-	@echo three ran
-slice:
-	@mkdir -p tmp/check; echo '# slice-packages: 2 of 7 packages' > tmp/check/slice-packages.txt
+// which writes the package count bin/task check-slice reports.
+const checkTaskfile = `version: '3'
+silent: true
+tasks:
+  check: scripts/check-run check one two three
+  check-slice: scripts/check-run check-slice one slice three
+  one: echo one ran
+  two: echo two ran; test ! -e FAIL
+  three: echo three ran
+  slice: "mkdir -p tmp/check; echo '# slice-packages: 2 of 7 packages' > tmp/check/slice-packages.txt"
 `
 
 func checkRepo(t *testing.T) string {
 	t.Helper()
 	return fakeRepo(t,
-		[]string{"scripts/check-run", "scripts/check-stamp", ".githooks/pre-commit", ".githooks/pre-merge-commit"},
-		map[string]string{"Makefile": checkMakefile, ".gitignore": "tmp/\n.env.development\n"})
+		[]string{"bin/task", "scripts/check-run", "scripts/check-stamp", ".githooks/pre-commit", ".githooks/pre-merge-commit"},
+		map[string]string{"Taskfile.yml": checkTaskfile, ".gitignore": "tmp/\n.env.development\n"})
 }
 
-// TestCheckRunsEveryStep: make check runs every step even after one fails,
+// TestCheckRunsEveryStep: bin/task check runs every step even after one fails,
 // keeps a log and a time per step, ends with one last line, and stamps the
 // tree only when every step passed, so the commit hook lets exactly that
 // tree through.
@@ -177,16 +173,16 @@ func TestCheckRunsEveryStep(t *testing.T) {
 	repo := checkRepo(t)
 	write(t, repo, "FAIL", "x\n", 0o644)
 
-	out, err := run(t, repo, nil, "make", "check")
+	out, err := run(t, repo, nil, "bin/task", "check")
 	if err == nil {
-		t.Fatalf("make check passed with a failing step:\n%s", out)
+		t.Fatalf("bin/task check passed with a failing step:\n%s", out)
 	}
-	for _, want := range []string{"one ran", "two ran", "three ran", "== make two: fail"} {
+	for _, want := range []string{"one ran", "two ran", "three ran", "== bin/task two: fail"} {
 		if !strings.Contains(out, want) {
-			t.Errorf("make check output lacks %q:\n%s", want, out)
+			t.Errorf("bin/task check output lacks %q:\n%s", want, out)
 		}
 	}
-	if line := gateLine(out); !regexp.MustCompile(`^make check: FAILED: two \(\d+s; logs in tmp/check/\)$`).MatchString(line) {
+	if line := gateLine(out); !regexp.MustCompile(`^bin/task check: FAILED: two \(\d+s; logs in tmp/check/\)$`).MatchString(line) {
 		t.Errorf("last line on failure is %q", line)
 	}
 	times, err := os.ReadFile(filepath.Join(repo, "tmp/check/times.tsv"))
@@ -200,50 +196,50 @@ func TestCheckRunsEveryStep(t *testing.T) {
 		t.Errorf("tmp/check/two.log should hold the step's output (%v): %q", err, log)
 	}
 	if _, err := os.Stat(filepath.Join(repo, ".git/check.ok")); err == nil {
-		t.Error("a failed make check left a stamp")
+		t.Error("a failed bin/task check left a stamp")
 	}
 
 	if err := os.Remove(filepath.Join(repo, "FAIL")); err != nil {
 		t.Fatal(err)
 	}
 	write(t, repo, "new.txt", "new\n", 0o644)
-	out, err = run(t, repo, nil, "make", "check")
+	out, err = run(t, repo, nil, "bin/task", "check")
 	if err != nil {
-		t.Fatalf("make check: %v\n%s", err, out)
+		t.Fatalf("bin/task check: %v\n%s", err, out)
 	}
-	if line := lastLine(out); !regexp.MustCompile(`^make check: all steps passed \((\d+m)?\d+s\)$`).MatchString(line) {
+	if line := lastLine(out); !regexp.MustCompile(`^bin/task check: all steps passed \((\d+m)?\d+s\)$`).MatchString(line) {
 		t.Errorf("last line on success is %q", line)
 	}
 	sh(t, repo, nil, "git", "add", "-A")
 	if out, err := run(t, repo, nil, "git", "-c", "core.hooksPath=.githooks", "commit", "-q", "-m", "checked"); err != nil {
-		t.Errorf("the hook refused the tree make check passed on: %v\n%s", err, out)
+		t.Errorf("the hook refused the tree bin/task check passed on: %v\n%s", err, out)
 	}
 	write(t, repo, "new.txt", "changed after the check\n", 0o644)
 	sh(t, repo, nil, "git", "add", "-A")
 	if _, err := run(t, repo, nil, "git", "-c", "core.hooksPath=.githooks", "commit", "-q", "-m", "unchecked"); err == nil {
-		t.Error("the hook let through a tree make check never passed on")
+		t.Error("the hook let through a tree bin/task check never passed on")
 	}
 }
 
-// TestCheckSlice: make check-slice reports how many packages it tested in
+// TestCheckSlice: bin/task check-slice reports how many packages it tested in
 // its last line, and refuses under CI and in the train, which run the full
-// make check.
+// bin/task check.
 func TestCheckSlice(t *testing.T) {
 	repo := checkRepo(t)
-	out, err := run(t, repo, nil, "make", "check-slice")
+	out, err := run(t, repo, nil, "bin/task", "check-slice")
 	if err != nil {
-		t.Fatalf("make check-slice: %v\n%s", err, out)
+		t.Fatalf("bin/task check-slice: %v\n%s", err, out)
 	}
-	if line := lastLine(out); !regexp.MustCompile(`^make check-slice: all steps passed \((\d+m)?\d+s; tests of 2 of 7 packages\)$`).MatchString(line) {
+	if line := lastLine(out); !regexp.MustCompile(`^bin/task check-slice: all steps passed \((\d+m)?\d+s; tests of 2 of 7 packages\)$`).MatchString(line) {
 		t.Errorf("last line is %q", line)
 	}
 	if _, err := os.Stat(filepath.Join(repo, ".git/check.ok")); err != nil {
-		t.Errorf("make check-slice wrote no stamp: %v", err)
+		t.Errorf("bin/task check-slice wrote no stamp: %v", err)
 	}
 	for _, env := range []string{"CI=1", "CHECK_TRAIN=1"} {
-		out, err := run(t, repo, []string{env}, "make", "check-slice")
-		if err == nil || !strings.Contains(out, "make check-slice: refused under CI and in the train") || strings.Contains(out, "one ran") {
-			t.Errorf("make check-slice with %s should refuse before any step (%v):\n%s", env, err, out)
+		out, err := run(t, repo, []string{env}, "bin/task", "check-slice")
+		if err == nil || !strings.Contains(out, "bin/task check-slice: refused under CI and in the train") || strings.Contains(out, "one ran") {
+			t.Errorf("bin/task check-slice with %s should refuse before any step (%v):\n%s", env, err, out)
 		}
 	}
 }
@@ -254,7 +250,7 @@ func TestOneCheckPerWorktree(t *testing.T) {
 	repo := checkRepo(t)
 	lock := filepath.Join(repo, ".git/check.lock")
 	write(t, lock, "pid", strconv.Itoa(os.Getpid())+"\n", 0o644)
-	out, err := run(t, repo, nil, "make", "check")
+	out, err := run(t, repo, nil, "bin/task", "check")
 	if err == nil || !strings.Contains(out, "another check is running in this worktree (pid "+strconv.Itoa(os.Getpid())+")") || strings.Contains(out, "one ran") {
 		t.Errorf("a second check should stop before any step (%v):\n%s", err, out)
 	}
@@ -264,18 +260,18 @@ func TestOneCheckPerWorktree(t *testing.T) {
 		t.Fatal(err)
 	}
 	write(t, lock, "pid", strconv.Itoa(gone.Process.Pid)+"\n", 0o644)
-	out, err = run(t, repo, nil, "make", "check")
+	out, err = run(t, repo, nil, "bin/task", "check")
 	if err != nil || !strings.Contains(out, "taking over a stale check lock") {
 		t.Errorf("a stale lock should be taken over (%v):\n%s", err, out)
 	}
 	if _, err := os.Stat(lock); err == nil {
-		t.Error("make check left its lock behind")
+		t.Error("bin/task check left its lock behind")
 	}
 }
 
 // TestGenerateCheck runs the repo's own generate-check with a stand-in for
-// go: a generator that fails must fail the step on every make, the old one
-// macOS ships included, and so must stale generated code.
+// go: a generator that fails must fail the step, and so must stale generated
+// code.
 func TestGenerateCheck(t *testing.T) {
 	fakeGo := `#!/usr/bin/env bash
 case "$*" in
@@ -293,16 +289,46 @@ esac
 		{"stale", "FAKE_STALE=templ generate", "generated code was stale", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			repo := fakeRepo(t, []string{"Makefile"}, map[string]string{"internal/web/views/home_templ.go": "package views\n"})
+			repo := fakeRepo(t, []string{"bin/task", "Taskfile.yml", "scripts/setting", "scripts/generate-check"},
+				map[string]string{"internal/web/views/home_templ.go": "package views\n"})
 			write(t, repo, "fake-go", fakeGo, 0o755)
-			out, err := run(t, repo, []string{tc.env}, "make", "GO=./fake-go", "generate-check")
+			out, err := run(t, repo, []string{tc.env, "GO=./fake-go"}, "bin/task", "generate-check")
 			if (err == nil) != tc.ok || !strings.Contains(out, tc.want) {
-				t.Errorf("make generate-check: %v, want ok=%v and %q:\n%s", err, tc.ok, tc.want, out)
+				t.Errorf("bin/task generate-check: %v, want ok=%v and %q:\n%s", err, tc.ok, tc.want, out)
 			}
 			if !tc.ok && strings.Contains(out, "generated code is up to date") {
 				t.Errorf("a failed generate-check says the code is up to date:\n%s", out)
 			}
 		})
+	}
+}
+
+// TestSetting: a local setting comes from .env.development, then from the
+// environment, then from the default, so a worktree's own settings win over
+// whatever the shell holds.
+func TestSetting(t *testing.T) {
+	repo := fakeRepo(t, []string{"scripts/setting"}, map[string]string{
+		".env.development": "PORT=8101\nMY_PORT=1\n# PORT=9\nTMPDIR=/first\nTMPDIR=/last\nPG_URL = \"postgres://app@localhost/app?a=b\" \nAREA=\n",
+	})
+	shell := []string{"PORT=8080", "TMPDIR=/shell", "AREA=web", "IMAGE=mine:dev"}
+	for _, tc := range []struct{ name, fallback, want string }{
+		{"PORT", "8080", "8101"},
+		{"TMPDIR", "/tmp", "/last"},
+		{"PG_URL", "", "postgres://app@localhost/app?a=b"},
+		{"AREA", "", "web"},
+		{"IMAGE", "app:dev", "mine:dev"},
+		{"DB_PORT", "54329", "54329"},
+		{"CHECK_TEST_P", "", ""},
+	} {
+		if got := strings.TrimSuffix(sh(t, repo, shell, "scripts/setting", tc.name, tc.fallback), "\n"); got != tc.want {
+			t.Errorf("scripts/setting %s: %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	if err := os.Remove(filepath.Join(repo, ".env.development")); err != nil {
+		t.Fatal(err)
+	}
+	if got := sh(t, repo, shell, "scripts/setting", "PORT", "1"); got != "8080\n" {
+		t.Errorf("with no .env.development the environment counts: %q", got)
 	}
 }
 
@@ -321,7 +347,7 @@ example.com/app/internal/web/views internal/web/views
 		{"nothing changed", "", "# slice-packages: 0 of 6 packages\n"},
 		{"code and files of packages", "internal/web/handlers.go\ninternal/db/queries/tasks.sql\ninternal/web/views/home.templ\nmain.go\n",
 			"# slice-packages: 4 of 6 packages\nexample.com/app\nexample.com/app/internal/db\nexample.com/app/internal/web\nexample.com/app/internal/web/views\n"},
-		{"repo files", "Makefile\nscripts/slot\ndocs/notes/web/2026-12-05-login.md\ngo.mod\n",
+		{"repo files", "Taskfile.yml\nscripts/slot\ndocs/notes/web/2026-12-05-login.md\ngo.mod\n",
 			"# slice-packages: 1 of 6 packages\nexample.com/app/internal/opstest\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -420,12 +446,15 @@ func TestSlots(t *testing.T) {
 // waits, ends with the check's last line and status, and a second call
 // picks up a run the first one left at its time limit.
 func TestWaitCheck(t *testing.T) {
-	repo := fakeRepo(t, []string{"scripts/wait-check"}, map[string]string{
+	repo := fakeRepo(t, []string{"bin/task", "scripts/wait-check"}, map[string]string{
 		".gitignore": "tmp/\n",
-		"Makefile": `check-slice:
-	@sleep $${SLEEP:-2}; echo "== make check-slice: summary"; echo "  ok    one   2s"; echo "make check-slice: all steps passed (2s; tests of 1 of 3 packages)"
-check:
-	@sleep 1; echo "make check: FAILED: lint (1s; logs in tmp/check/)"; exit 1
+		"Taskfile.yml": `version: '3'
+silent: true
+tasks:
+  check-slice: |-
+    sleep ${SLEEP:-2}; echo "== bin/task check-slice: summary"; echo "  ok    one   2s"; echo "bin/task check-slice: all steps passed (2s; tests of 1 of 3 packages)"
+  check: |-
+    sleep 1; echo "bin/task check: FAILED: lint (1s; logs in tmp/check/)"; exit 1
 `,
 	})
 	fast := []string{"WAIT_CHECK_HEARTBEAT=1"}
@@ -434,18 +463,18 @@ check:
 	if err != nil {
 		t.Fatalf("wait-check: %v\n%s", err, out)
 	}
-	for _, want := range []string{"wait-check: started make check-slice", "so far", "== make check-slice: summary"} {
+	for _, want := range []string{"wait-check: started bin/task check-slice", "so far", "== bin/task check-slice: summary"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}
 	}
-	if line := lastLine(out); line != "make check-slice: all steps passed (2s; tests of 1 of 3 packages)" {
+	if line := lastLine(out); line != "bin/task check-slice: all steps passed (2s; tests of 1 of 3 packages)" {
 		t.Errorf("last line is %q", line)
 	}
 
 	out, err = run(t, repo, fast, "scripts/wait-check", "check")
-	if exitCode(err) != 2 || lastLine(out) != "make check: FAILED: lint (1s; logs in tmp/check/)" {
-		t.Errorf("a failed check should exit with make's status 2 and end with its line (%v):\n%s", err, out)
+	if exitCode(err) != 1 || lastLine(out) != "bin/task check: FAILED: lint (1s; logs in tmp/check/)" {
+		t.Errorf("a failed check should exit with its own status 1 and end with its line (%v):\n%s", err, out)
 	}
 
 	slow := append(fast, "SLEEP=3", "WAIT_CHECK_LIMIT=1")
@@ -454,7 +483,7 @@ check:
 		t.Errorf("at its limit it should exit 3 and say the check is still running (%v):\n%s", err, out)
 	}
 	out, err = run(t, repo, fast, "scripts/wait-check")
-	if err != nil || !strings.Contains(out, "picking up the running make check-slice") || !strings.HasPrefix(lastLine(out), "make check-slice: all steps passed") {
+	if err != nil || !strings.Contains(out, "picking up the running bin/task check-slice") || !strings.HasPrefix(lastLine(out), "bin/task check-slice: all steps passed") {
 		t.Errorf("a second call should pick the same run up (%v):\n%s", err, out)
 	}
 
@@ -471,7 +500,7 @@ check:
 		}
 	}
 	out, err = run(t, repo, fast, "scripts/wait-check")
-	if err != nil || !strings.Contains(out, "ended since you last looked") || strings.Contains(out, "started make") {
+	if err != nil || !strings.Contains(out, "ended since you last looked") || strings.Contains(out, "started bin/task") {
 		t.Errorf("a run that ended unseen should be reported, not run again (%v):\n%s", err, out)
 	}
 }
@@ -565,16 +594,19 @@ func TestCheckOwnership(t *testing.T) {
 	}
 }
 
-// trainRepo: main, and branches good1, bad (turns make check red), good2,
+// trainRepo: main, and branches good1, bad (turns bin/task check red), good2,
 // and clash (conflicts with good1).
 func trainRepo(t *testing.T) string {
 	t.Helper()
-	repo := fakeRepo(t, []string{"bin/train"}, map[string]string{
+	repo := fakeRepo(t, []string{"bin/task", "bin/train"}, map[string]string{
 		".gitignore": "tmp/\n.env.development\n",
 		"README.md":  "zero\n",
-		"Makefile": `check:
-	@if [ -e BAD ]; then echo "make check: FAILED: test (0s; logs in tmp/check/)"; exit 1; fi
-	@echo "make check: all steps passed (0s)"
+		"Taskfile.yml": `version: '3'
+silent: true
+tasks:
+  check: |-
+    if [ -e BAD ]; then echo "bin/task check: FAILED: test (0s; logs in tmp/check/)"; exit 1; fi
+    echo "bin/task check: all steps passed (0s)"
 `,
 	})
 	for _, b := range []struct{ name, path, content string }{
@@ -611,7 +643,7 @@ func TestTrainBouncesTheBadBranch(t *testing.T) {
 	}
 	for _, want := range []string{
 		"bounced clash: it conflicts with main or a branch before it",
-		"bounced bad: make check fails once it is merged after good1",
+		"bounced bad: bin/task check fails once it is merged after good1",
 		"landed on train/",
 		"gh pr create --base main --head train/",
 	} {
@@ -728,7 +760,7 @@ func TestAgentRulesAreWritten(t *testing.T) {
 		}
 	}
 	agents := read(t, "AGENTS.md")
-	for _, want := range []string{"make check-slice", "scripts/wait-check", "docs/agents/"} {
+	for _, want := range []string{"bin/task check-slice", "scripts/wait-check", "docs/agents/"} {
 		if !strings.Contains(agents, want) {
 			t.Errorf("AGENTS.md must say %q", want)
 		}

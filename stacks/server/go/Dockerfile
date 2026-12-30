@@ -1,6 +1,6 @@
 # The app's container image: one static binary on a distroless base.
 #
-# Pipeline v2 builds it through ./build.sh, and `make image` builds the same
+# Pipeline v2 builds it through ./build.sh, and `bin/task image` builds the same
 # image on a laptop.
 #
 # GO_VERSION set by build.sh from .tool-versions, the one Go version source.
@@ -9,7 +9,7 @@
 ARG GO_VERSION=1.27.5
 
 # ---- build ------------------------------------------------------------------
-# The generated code (templ views, sqlc queries) is committed and make check
+# The generated code (templ views, sqlc queries) is committed and bin/task check
 # fails when it is stale, so no generator runs here. Pages, static files,
 # migrations and the OpenAPI document are embedded: the binary is the whole
 # app.

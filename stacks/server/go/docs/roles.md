@@ -9,7 +9,7 @@ role. The code is in `cmd/server/run.go`.
 | worker | `/server worker` | Runs the job queue (`docs/queue.md`). It also answers `GET /up` on `$PORT`. |
 | migrate | `/server migrate` | Applies the migrations, then exits. |
 
-On your machine: `make run`, `make worker` and `make migrate` (see
+On your machine: `bin/task run`, `bin/task worker` and `bin/task migrate` (see
 `docs/first-hour.md`).
 
 Every setting comes from the environment at run time, so the same image runs
@@ -73,6 +73,6 @@ An ECS app has no sign-in. See the warning in AGENTS.md.
 ## Adding a role
 
 A new long-running role is a new `case` in `run` (`cmd/server/run.go`), a
-`make` target if people run it by hand, and a boot test in
+task in `Taskfile.yml` if people run it by hand, and a boot test in
 `cmd/server/boot_test.go`. A job that runs on a schedule is a scheduled job in
 the Terraform with its own command, not a loop inside the worker.

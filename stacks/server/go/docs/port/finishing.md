@@ -32,7 +32,7 @@ they are written out here.)
    moved on, take the ones that fit this repo's code.
 
 3. **Add the client.** `go get github.com/CruGlobal/cru-flags@<the version the
-   template's go.mod names>`, then `make tidy`.
+   template's go.mod names>`, then `bin/task tidy`.
 
 4. **Swap the lint rule.** In `.golangci.yml`, replace the
    `no-flags-in-a-port` rule under `depguard` with:
@@ -59,4 +59,4 @@ they are written out here.)
 6. **Archive this folder**, so the decisions and differences stay findable:
    `git mv docs/port docs/archive/port`. A new app must have no `docs/port/`.
 
-7. Run `make check`, and open the pull request (`chore: finish the port`).
+7. Run `bin/task check`, and open the pull request (`chore: finish the port`).

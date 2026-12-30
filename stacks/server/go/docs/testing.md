@@ -1,9 +1,9 @@
 # Testing
 
-`make check` runs every test with the race detector (`go test -race`), along
-with the linters and the other steps. On your own branch, `make check-slice`
+`bin/task check` runs every test with the race detector (`go test -race`), along
+with the linters and the other steps. On your own branch, `bin/task check-slice`
 runs the tests of the packages you changed (`docs/agents/README.md`).
-Database tests need Postgres: run `make db-up` once (`docs/database.md`).
+Database tests need Postgres: run `bin/task db-up` once (`docs/database.md`).
 
 Never weaken, skip or delete a test to get green.
 
@@ -69,8 +69,8 @@ a real client behind it, and a fake that tests use. `internal/notify` (with
 ## Tests about the repo itself
 
 `internal/opstest` pins the files that make up the gate: the steps of
-`make check`, the linters, the pinned tools, that CI runs only `make check`
-and keeps the required check name, the commit hook, the Dockerfile, the Go
+`bin/task check`, the linters, the pinned tools, that CI runs only
+`bin/task check` and keeps the required check name, the commit hook, the Dockerfile, the Go
 version, and the agent tooling. Each rule is written twice, in the gate file
 and in its test, so a change to one without the other fails. Change both on
 purpose, or neither.

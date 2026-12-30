@@ -42,6 +42,7 @@ jobs:
           cache-dependency-path: |
             stacks/server/go/go.sum
             stacks/server/go/tools/go.sum
+            stacks/server/go/bin/task
             stacks/lambda/go/go.sum
 
       - name: Install check tooling
@@ -104,7 +105,7 @@ jobs:
         run: echo "lambda=v$(awk '$1=="golangci-lint"{print $2}' stacks/lambda/go/.tool-versions)" >> "$GITHUB_OUTPUT"
 
       # The Go server stack is checked only after activation: its gate is its
-      # own `make check` (lint, nilaway, tests with Postgres, govulncheck),
+      # own `bin/task check` (lint, nilaway, tests with Postgres, govulncheck),
       # which the self-check below runs on the ecs and cloudrun results.
 
       # The Lambda image builds with -tags lambda.norpc, so build, test and lint
@@ -128,7 +129,7 @@ jobs:
       # assertions live in bin/self-check, so you can run the same check on
       # your machine.
       #
-      # For Go it runs `make check` with Postgres on cloudrun go, cloudrun go
+      # For Go it runs `bin/task check` with Postgres on cloudrun go, cloudrun go
       # --port, ecs go and ecs go --port, and checks the cloudrun go and ecs
       # go images (built with build.sh, run as each role). It starts its own
       # Postgres containers on the runner's Docker, so the job needs no

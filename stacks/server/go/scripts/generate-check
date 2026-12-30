@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# scripts/generate-check: fails when regenerating changes a generated file
+# (templ views and sqlc queries), so stale generated code never passes. It
+# compares content hashes before and after, so it works on a tree with
+# uncommitted changes too.
+set -euo pipefail
+
+hashes() {
+  find . -path ./tools -prune -o -type f \
+    \( -name '*_templ.go' -o -path './internal/db/sqlcdb/*.go' \) -print |
+    LC_ALL=C sort | xargs -r sha256sum
+}
+
+before="$(hashes)"
+bin/task generate > /dev/null
+after="$(hashes)"
+if [ "$before" != "$after" ]; then
+  echo "generated code was stale; regenerated files:"
+  diff <(echo "$before") <(echo "$after") || true
+  echo "stage the regenerated files and run bin/task check again"
+  exit 1
+fi
+echo "generated code is up to date"

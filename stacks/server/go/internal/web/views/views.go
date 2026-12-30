@@ -1,6 +1,6 @@
 // Package views holds the templ components and the typed structs they take.
 // A page never gets a map: each one has its own struct, so a missing or
-// misspelled field is a compile error. Run `make generate` after editing a
+// misspelled field is a compile error. Run `bin/task generate` after editing a
 // .templ file; the *_templ.go files are generated and committed.
 package views
 

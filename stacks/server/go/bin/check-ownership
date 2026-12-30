@@ -12,8 +12,9 @@
 #
 # The area is the argument, else AREA from the environment or from
 # .env.development (bin/worktree <name> <area> writes it). It is optional to
-# use: with no ownership.txt, or no area, it says so and passes. make
-# check-slice runs it; the changed paths come from scripts/changed-files.
+# use: with no ownership.txt, or no area, it says so and passes.
+# bin/task check-slice runs it; the changed paths come from
+# scripts/changed-files.
 set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"

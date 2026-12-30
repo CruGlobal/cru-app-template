@@ -1,9 +1,9 @@
 
 ### What you get
 
-- **One gate.** `make check` runs the generated-code check, golangci-lint,
+- **One gate.** `bin/task check` runs the generated-code check, golangci-lint,
   nilaway, the tests with the race detector and govulncheck. CI runs only
-  `make check`, and the commit hook refuses a commit it did not pass on.
+  `bin/task check`, and the commit hook refuses a commit it did not pass on.
 - **A web app on Go's standard library.** Its own HTTP routes, templ pages,
   sqlc queries on Postgres, a sealed cookie session, flash messages, and
   cross-site form protection with no tokens to manage.

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # scripts/install-hooks: set core.hooksPath to .githooks when it is unset,
-# and refuse when it points anywhere else. make check runs this first, so a
+# and refuse when it points anywhere else. bin/task check runs this first, so a
 # fresh clone gets the commit hook the first time it is checked.
 set -euo pipefail
 

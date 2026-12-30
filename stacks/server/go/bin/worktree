@@ -13,7 +13,7 @@
 #   DATABASE_URL    its own dev database, app_dev_<name> on the local Postgres
 #   TMPDIR          its own temp folder, under its tmp/
 #   AREA            <area>, when given: the ownership.txt area this task works
-#                   in (bin/check-ownership and make check-slice read it)
+#                   in (bin/check-ownership and bin/task check-slice read it)
 #
 # and the commit hook is installed. <name> and <area> are lower case
 # letters, digits and dashes, for example abc-123-fix-login. An existing

@@ -15,7 +15,7 @@ Proof owed, beyond the common rules:
 - A two-at-once test for every status change: two requests race, and exactly
   one wins.
 - A test for each way it must refuse (bad input, wrong person, wrong state).
-- Run the full `make check` once (`scripts/wait-check check`) before you
+- Run the full `bin/task check` once (`scripts/wait-check check`) before you
   report, and paste its last line too.
 
 Files you own for this task: <paths>. Anything else: stop and ask.
