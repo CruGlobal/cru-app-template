@@ -84,9 +84,12 @@ generate:
 
 ## generate-check: fail when regenerating changes a generated file, so stale
 ## generated code never passes. It compares content hashes before and after,
-## so it works on a tree with uncommitted changes too.
+## so it works on a tree with uncommitted changes too. It turns on "stop at
+## the first failure" itself: macOS ships GNU Make 3.81, which ignores
+## .SHELLFLAGS, and a failed generator would count as "nothing changed".
 generate-check:
-	@before="$$($(GENERATED) | xargs -r sha256sum)"; \
+	@set -euo pipefail; \
+	before="$$($(GENERATED) | xargs -r sha256sum)"; \
 	$(MAKE) --no-print-directory generate >/dev/null; \
 	after="$$($(GENERATED) | xargs -r sha256sum)"; \
 	if [[ "$$before" != "$$after" ]]; then \
