@@ -47,6 +47,15 @@ FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c86
 # in. The aws/lambda/app Terraform module supplies PROJECT_NAME, ENVIRONMENT
 # and the DD_* settings as function environment variables at deploy time.
 
+# distroless has no /etc/hosts, and Lambda does not add one, so "localhost" would
+# be looked up in DNS. Datadog's Go library reaches its extension on localhost,
+# and in a VPC with its own DNS that lookup can name some other machine: the
+# function then waits on it and never finishes starting.
+COPY <<EOF /etc/hosts
+127.0.0.1 localhost
+::1 localhost
+EOF
+
 # Only the secrets binary. The extension's secrets-wrapper is a bash script,
 # and there is no shell here to run it; `secrets exec` below does the same job.
 COPY --from=build /out/secrets /opt/secrets-lambda-extension/bin/secrets
