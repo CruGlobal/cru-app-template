@@ -55,7 +55,6 @@ FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c86
 # container it runs, so a local run can't show that they are missing.
 COPY <<EOF /etc/hosts
 127.0.0.1 localhost
-::1 localhost
 EOF
 COPY <<EOF /etc/resolv.conf
 EOF
