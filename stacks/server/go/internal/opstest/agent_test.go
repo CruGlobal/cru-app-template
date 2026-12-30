@@ -273,6 +273,39 @@ func TestOneCheckPerWorktree(t *testing.T) {
 	}
 }
 
+// TestGenerateCheck runs the repo's own generate-check with a stand-in for
+// go: a generator that fails must fail the step on every make, the old one
+// macOS ships included, and so must stale generated code.
+func TestGenerateCheck(t *testing.T) {
+	fakeGo := `#!/usr/bin/env bash
+case "$*" in
+  *"${FAKE_FAIL:-no such command}"*) echo "$FAKE_FAIL: broken" >&2; exit 1 ;;
+  *"${FAKE_STALE:-no such command}"*) echo "// new" >> internal/web/views/home_templ.go ;;
+esac
+`
+	for _, tc := range []struct {
+		name, env, want string
+		ok              bool
+	}{
+		{"up to date", "FAKE_FAIL=", "generated code is up to date", true},
+		{"templ fails", "FAKE_FAIL=templ generate", "templ generate: broken", false},
+		{"sqlc fails", "FAKE_FAIL=sqlc generate", "sqlc generate: broken", false},
+		{"stale", "FAKE_STALE=templ generate", "generated code was stale", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := fakeRepo(t, []string{"Makefile"}, map[string]string{"internal/web/views/home_templ.go": "package views\n"})
+			write(t, repo, "fake-go", fakeGo, 0o755)
+			out, err := run(t, repo, []string{tc.env}, "make", "GO=./fake-go", "generate-check")
+			if (err == nil) != tc.ok || !strings.Contains(out, tc.want) {
+				t.Errorf("make generate-check: %v, want ok=%v and %q:\n%s", err, tc.ok, tc.want, out)
+			}
+			if !tc.ok && strings.Contains(out, "generated code is up to date") {
+				t.Errorf("a failed generate-check says the code is up to date:\n%s", out)
+			}
+		})
+	}
+}
+
 // TestSlicePackages: a changed path counts for the nearest package above
 // it, and any other path stands for internal/opstest.
 func TestSlicePackages(t *testing.T) {
