@@ -1,4 +1,4 @@
-# This template supports Node, Python, Ruby, and Go. After you pick a stack with
+# This template supports Node, Python, and Go. After you pick a stack with
 # `bin/use-stack`, trim this to what you need.
 
 # Secrets & local env — NEVER commit these (the platform injects secrets)
@@ -24,11 +24,6 @@ __pycache__/
 .venv/
 venv/
 *.egg-info/
-
-# Ruby
-/.bundle/
-/vendor/bundle
-*.gem
 
 # Go
 *.test

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Activate one stack for this Cru app.
 #
-#   bin/use-stack <ecs|cloudrun|lambda> <go|nodejs|ruby|python> [--port|--new]
+#   bin/use-stack <ecs|cloudrun|lambda> <go|nodejs|python> [--port|--new]
 #
 # Two axes, because a Cru app is two independent choices:
 #
@@ -31,7 +31,7 @@ usage() {
 Usage: bin/use-stack <type> <language> [--port | --new]
 
   type      ecs | cloudrun | lambda
-  language  go | nodejs | ruby | python   (lambda: go or nodejs)
+  language  go | nodejs | python   (lambda: go or nodejs)
             Go is recommended. Pick nodejs (TypeScript) for a browser front
             end, or for a library that only Node has.
   --port    this repo is a port of an existing app (stacks with modes only:
@@ -108,19 +108,18 @@ esac
 
 case "$lang" in
   nodejs) eco="npm" ;;
-  ruby)   eco="bundler" ;;
   python) eco="pip" ;;
   go)     eco="gomod" ;;
   *)
-    echo "Error: unknown language '$lang' (expected go, nodejs, ruby, or python)." >&2
+    echo "Error: unknown language '$lang' (expected go, nodejs, or python)." >&2
     usage
     exit 1
     ;;
 esac
 
-# Lambda functions are Go, or TypeScript on Node. Ruby starts too slowly for
-# Lambda, and Python is not offered there for now. See stacks/README.md.
-if [ "$family" = "lambda" ] && { [ "$lang" = "ruby" ] || [ "$lang" = "python" ]; }; then
+# Lambda functions are Go, or TypeScript on Node. Python is not offered there
+# for now. See stacks/README.md.
+if [ "$family" = "lambda" ] && [ "$lang" = "python" ]; then
   echo "Error: there is no $lang stack for lambda. Pick go (recommended) or nodejs." >&2
   exit 1
 fi
@@ -396,8 +395,7 @@ if [ "$family" = "server" ]; then
     echo "→ Removing the IAP sign-in gate (ECS has no IAP in front)…"
     # The Go stack's gate files are left out by its manifest (step 1).
     rm -f .env.development.example
-    # The dependency, in whichever manifest this language has. The Gemfile's
-    # line is a CRU:IAP block, so strip_iap already took it.
+    # The dependency, in whichever manifest this language has.
     case "$lang" in
       nodejs)
         grep -v '"@cruglobal/cru-iap"' package.json > package.json.use-stack.tmp
@@ -652,20 +650,6 @@ YAML
 YAML
     } > .github/workflows/ci.yml
     ;;
-  ruby)
-    { ci_header; cat <<'YAML'
-      - uses: ruby/setup-ruby@v1
-        with:
-          bundler-cache: true
-      - name: Syntax check
-        run: |
-          for f in $(git ls-files '*.rb' '*.ru'); do ruby -c "$f"; done
-      - name: Test
-        if: ${{ hashFiles('test/**', 'spec/**') != '' }}
-        run: bundle exec rake test
-YAML
-    } > .github/workflows/ci.yml
-    ;;
   go)
     if [ "$family" = "server" ]; then
       # The Go server stack has one gate, `bin/task check`, and CI runs it and
@@ -813,11 +797,6 @@ if [ "$family" = "server" ]; then
       install_cmd='pip install -r requirements.txt'; run_cmd='python -m app.main'; entry='app/main.py'; gate_file='app/main.py'
       db_file='app/db.py'; db_call='connect()'
       db_vars='`DATABASE_HOST`, `DATABASE_NAME`, `DATABASE_USER` and `INSTANCE_CONNECTION_NAME`'
-      db_extra='' ;;
-    ruby)
-      install_cmd='bundle install'; run_cmd='bundle exec puma'; entry='config.ru'; gate_file='lib/app.rb'
-      db_file='lib/db.rb'; db_call='Db.connect'
-      db_vars='`DATABASE_HOST`, `DATABASE_NAME` and `DATABASE_USER`'
       db_extra='' ;;
     go)
       # Go and Docker are the only installs: `bin/task db-up` starts the local

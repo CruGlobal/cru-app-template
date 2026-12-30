@@ -37,10 +37,6 @@ jobs:
         with:
           python-version: '3.12'
 
-      - uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: '3.4'
-
       - uses: actions/setup-go@v7
         with:
           go-version-file: stacks/server/go/.tool-versions
@@ -73,9 +69,6 @@ jobs:
               print("ok", f)
           PY
 
-      - name: Ruby syntax
-        run: find stacks -name '*.rb' -o -name '*.ru' | xargs -r -n1 ruby -c
-
       - name: Python syntax
         run: python -m compileall -q stacks/server/python
 
@@ -84,12 +77,6 @@ jobs:
         run: |
           pip install --quiet -r requirements.txt pytest
           python -m pytest
-
-      - name: Ruby server stack test
-        working-directory: stacks/server/ruby
-        run: |
-          bundle install --quiet
-          bundle exec rake test
 
       - name: Node stacks install, build & test
         run: |

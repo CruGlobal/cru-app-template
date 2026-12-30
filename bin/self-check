@@ -10,7 +10,7 @@
 #   bin/self-check fixture                           the fixture rows only
 #
 # The rows: every (type, language) combo, in the order ecs, cloudrun, lambda
-# by nodejs, ruby, python, go (lambda ruby and lambda python must be refused),
+# by nodejs, python, go (lambda python must be refused),
 # with the Go server stack's port mode right after each Go server row (ecs go
 # --port, cloudrun go --port), then the fixture rows, which add a few files to
 # a copy of the Go server stack to prove the manifest, the modes, the module
@@ -33,8 +33,8 @@
 # elsewhere, one folder per row (<type>-<language>, the name the Go module
 # falls back to). They are left there for you to look at.
 #
-# Needs what the stacks need: git, Node and npm, Python 3 (with venv), Ruby and
-# Bundler, Go, Docker, and curl. The Go rows run the Go version in the stack's
+# Needs what the stacks need: git, Node and npm, Python 3 (with venv), Go,
+# Docker, and curl. The Go rows run the Go version in the stack's
 # .tool-versions (GOTOOLCHAIN), so any Go new enough to switch toolchains will
 # do. The Go server rows run the activated app's own gate, `bin/task check`,
 # whose tests need Postgres: the script starts one throwaway Postgres container for
@@ -60,7 +60,7 @@ if [ ! -d "$root/stacks" ] || [ ! -x "$root/bin/use-stack" ]; then
 fi
 
 types="ecs cloudrun lambda"
-langs="nodejs ruby python go"
+langs="nodejs python go"
 
 rows=()
 full_run=0
@@ -118,13 +118,11 @@ case "$base/" in
 esac
 
 # Every install and download cache stays under $base, never in a global
-# place: npm's cache, pip's cache (the Python rows install into a venv beside
-# their copy), and Bundler's gems (one folder per Ruby row). Go's module and
-# build caches stay where Go keeps them.
+# place: npm's cache, and pip's cache (the Python rows install into a venv
+# beside their copy). Go's module and build caches stay where Go keeps them.
 export npm_config_cache="$base/cache/npm"
 export PIP_CACHE_DIR="$base/cache/pip"
 export PIP_DISABLE_PIP_VERSION_CHECK=1
-export BUNDLE_USER_HOME="$base/cache/bundle-home"
 
 fail=0
 err() {
@@ -156,7 +154,7 @@ snapshot="$base/source.tar"
 )
 
 fresh_copy() {
-  rm -rf "$1" "$1.log" "$1.test.log" "$1.probe.log" "$1.server" "$1.venv" "$1.bundle" \
+  rm -rf "$1" "$1.log" "$1.test.log" "$1.probe.log" "$1.server" "$1.venv" \
     "$1.image.log" "$1.image-server" "$1.build.log" "$1.format.log"
   mkdir -p "$1"
   tar -xf "$snapshot" -C "$1"
@@ -961,10 +959,6 @@ check_result() {
             "$work.venv/bin/pip" install --quiet -r requirements.txt pytest &&
             "$work.venv/bin/python" -m pytest -q
           ;;
-        ruby)
-          export BUNDLE_PATH="$work.bundle"
-          bundle install --quiet && bundle exec rake test
-          ;;
         go)
           tags=""
           if [ "$type" = "lambda" ]; then tags="-tags lambda.norpc"; fi
@@ -1058,9 +1052,9 @@ run_combo() {
   work="$base/$type-$lang${flag:+-${flag#--}}"
   fresh_copy "$work"
 
-  # Lambda is Go or Node only: the script must refuse Ruby and Python there
-  # and leave the repo untouched.
-  if [ "$type" = "lambda" ] && { [ "$lang" = "ruby" ] || [ "$lang" = "python" ]; }; then
+  # Lambda is Go or Node only: the script must refuse Python there and leave
+  # the repo untouched.
+  if [ "$type" = "lambda" ] && [ "$lang" = "python" ]; then
     expect_refusal "$work" "$type/$lang" "$type" "$lang" ${flag:+"$flag"}
     return
   fi

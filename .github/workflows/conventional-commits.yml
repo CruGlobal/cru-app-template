@@ -4,7 +4,7 @@ name: Conventional Commits
 # This validates the title is a valid Conventional Commit so the history stays
 # machine-readable (and stays release-tooling-ready). Scope is optional (both
 # `feat:` and `feat(api):` are fine); `deps` is allowed to match Dependabot's
-# npm/bundler/pip prefix (.github/dependabot.yml). Mark "Validate PR Title" a
+# npm/pip prefix (.github/dependabot.yml). Mark "Validate PR Title" a
 # required check in the repo's branch ruleset (configured via TerraBloks /
 # cru-terraform) so it actually gates merges.
 on:
