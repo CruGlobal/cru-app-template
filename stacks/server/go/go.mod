@@ -1,6 +1,6 @@
 module __CRU_GO_MODULE__
 
-go 1.27.1
+go 1.27.5
 
 require (
 	github.com/CruGlobal/cru-iap v0.2.1

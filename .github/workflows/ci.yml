@@ -112,7 +112,8 @@ jobs:
           go test -race ./...
 
       # The Lambda image builds with -tags lambda.norpc, so build, test and lint
-      # that code (the stack's .golangci.yml sets the tag for the linter).
+      # that code (the stack's .golangci.yml sets the tag for the linter). It also
+      # builds the secrets binary go.mod names as a tool, so build that too.
       - name: Go Lambda stack lint
         uses: golangci/golangci-lint-action@v9
         with:
@@ -123,7 +124,7 @@ jobs:
         working-directory: stacks/lambda/go
         run: |
           go mod tidy -diff
-          go build -tags lambda.norpc ./...
+          go build -tags lambda.norpc ./... tool
           go test -tags lambda.norpc -race ./...
 
       # The real check: activate every combo in a throwaway copy and assert the
@@ -200,8 +201,9 @@ jobs:
                   nodejs) check='npm ci && npm run build && npm test' ;;
                   python) check='pip install --quiet -r requirements.txt pytest && python -m pytest -q' ;;
                   ruby)   check='bundle install --quiet && bundle exec rake test' ;;
-                  go)     tags=""; [ "$type" = lambda ] && tags="-tags lambda.norpc"
-                          check="go mod tidy -diff && test -z \"\$(gofmt -l .)\" && go build $tags ./... && go test $tags ./..." ;;
+                  go)     tags=""; tool=""
+                          [ "$type" = lambda ] && { tags="-tags lambda.norpc"; tool="tool"; }
+                          check="go mod tidy -diff && test -z \"\$(gofmt -l .)\" && go build $tags ./... $tool && go test $tags ./..." ;;
                 esac
                 if ! (cd "$work" && sh -c "$check") > "$work.test.log" 2>&1; then
                   echo "::error::$type/$lang: the activated app does not build or pass its tests"

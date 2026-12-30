@@ -1,5 +1,5 @@
 # GO_VERSION set by build.sh from .tool-versions
-ARG GO_VERSION=1.27.1
+ARG GO_VERSION=1.27.5
 FROM public.ecr.aws/docker/library/golang:${GO_VERSION}-trixie AS build
 
 WORKDIR /src
