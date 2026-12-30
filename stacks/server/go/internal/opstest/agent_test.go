@@ -455,7 +455,12 @@ func TestWorktree(t *testing.T) {
 	write(t, repo, ".env.development", "MY_SETTING=kept\nPORT=8080\n", 0o644)
 
 	sh(t, repo, nil, "bin/worktree", "fix-login", "web")
-	wt := filepath.Join(filepath.Dir(repo), "repo.wt", "fix-login")
+	// bin/worktree writes the real path. On a Mac the temp folder is under
+	// /var, which is a link to /private/var.
+	wt, err := filepath.EvalSymlinks(filepath.Join(filepath.Dir(repo), "repo.wt", "fix-login"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	env, err := os.ReadFile(filepath.Join(wt, ".env.development"))
 	if err != nil {
 		t.Fatal(err)
